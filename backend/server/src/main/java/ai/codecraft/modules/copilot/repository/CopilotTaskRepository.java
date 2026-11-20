@@ -14,7 +14,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 @Mapper
-public interface CopilotTaskRepository {
+public interface CopilotTaskRepository extends CopilotFamilyBudget {
     String TASK = "id::text,exercise_id::text,user_id::text,session_hash,request_key,fingerprint,state,reason,stop_requested,worker_id::text,worker_not_after,created_at,completed_at,conversation_id::text,lane";
     String TURN = "id::text,task_id::text,exercise_id::text,ordinal,state,connection_id::text,model_configuration_id::text,connection_configuration_version,model_configuration_version,protocol,model_id,context_window,assistant_message_id::text,tool_position,created_at,not_after,completed_at,error_code";
     String MESSAGE = "sequence,id::text,task_id::text,exercise_id::text,kind,payload,created_at";
@@ -64,13 +64,13 @@ public interface CopilotTaskRepository {
     @Select("SELECT " + TASK + " FROM copilot_task WHERE conversation_id=#{conversation}::uuid AND state IN ('QUEUED','RUNNING','PAUSED','WAITING_APPROVAL','WAITING_WRITE','WAITING_TEST','WAITING_COMMAND','WAITING_CHILD','STOPPING')")
     CopilotTaskEntity activeInConversation(String conversation);
     @Insert("""
-        INSERT INTO copilot_task(id,exercise_id,user_id,session_hash,request_key,fingerprint,state,created_at,conversation_id,lane)
-        VALUES(#{id}::uuid,#{exerciseId}::uuid,#{userId}::uuid,#{sessionHash},#{requestKey},#{fingerprint},'QUEUED',#{createdAt},#{conversationId}::uuid,#{lane})
+        INSERT INTO copilot_task(id,exercise_id,user_id,session_hash,request_key,fingerprint,state,created_at,conversation_id,lane,root_task_id)
+        VALUES(#{id}::uuid,#{exerciseId}::uuid,#{userId}::uuid,#{sessionHash},#{requestKey},#{fingerprint},'QUEUED',#{createdAt},#{conversationId}::uuid,#{lane},#{id}::uuid)
         """)
     void insert(CopilotTaskEntity task);
-    @Update("UPDATE copilot_task SET no_progress_count=CASE WHEN last_progress_signature=#{signature} THEN no_progress_count+1 ELSE 0 END,last_progress_signature=#{signature} WHERE id=#{id}::uuid")
+    @Update("UPDATE copilot_task SET no_progress_count=CASE WHEN #{signature}=ANY(recent_progress_signatures) THEN no_progress_count+1 ELSE 0 END,last_progress_signature=#{signature},recent_progress_signatures=(recent_progress_signatures || ARRAY[#{signature}]::text[])[greatest(1,cardinality(recent_progress_signatures)-2):] WHERE id=#{id}::uuid")
     void progress(String id, String signature);
-    @Update("UPDATE copilot_task SET no_progress_count=0,last_progress_signature=NULL WHERE id=#{id}::uuid")
+    @Update("UPDATE copilot_task SET no_progress_count=0,last_progress_signature=NULL,recent_progress_signatures='{}' WHERE id=#{id}::uuid")
     void resetProgress(String id);
     @Select("SELECT no_progress_count FROM copilot_task WHERE id=#{id}::uuid")
     int noProgress(String id);

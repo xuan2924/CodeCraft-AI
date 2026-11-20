@@ -90,9 +90,9 @@ class ReportTimelinePersistenceIT {
         String task = UUID.randomUUID().toString();
         String owner = UUID.randomUUID().toString();
         jdbc.update("""
-            INSERT INTO copilot_task(id,exercise_id,user_id,session_hash,request_key,fingerprint,state,created_at,conversation_id,lane,reference_count)
-            VALUES (?::uuid,?::uuid,?::uuid,'session','key','fingerprint','SUCCEEDED',now(),?::uuid,'BTW',2)
-            """, task, exercise, owner, exercise);
+            INSERT INTO copilot_task(id,exercise_id,user_id,session_hash,request_key,fingerprint,state,created_at,conversation_id,lane,reference_count,root_task_id)
+            VALUES (?::uuid,?::uuid,?::uuid,'session','key','fingerprint','SUCCEEDED',now(),?::uuid,'BTW',2,?::uuid)
+            """, task, exercise, owner, exercise, task);
         for (String outcome : List.of("OK", "DENIED", "LEGACY_UNCLASSIFIED")) {
             jdbc.update("""
                 INSERT INTO copilot_tool(id,turn_id,task_id,exercise_id,position,call_id,name,arguments,state,created_at,outcome_code)

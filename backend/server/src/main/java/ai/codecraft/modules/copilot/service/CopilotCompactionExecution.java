@@ -110,6 +110,7 @@ public class CopilotCompactionExecution {
         if (contexts.attempt(id, worker, head.version(), head.summaryId(), candidate.throughSequence(), sourceIdsPayload, lease) != 1) {
             throw new IllegalStateException("Summary worker lost its dispatch slot");
         }
+        if (job.boundTaskId() != null) tasks.reserveCall(job.boundTaskId(), call.id(), "COMPACTION", clock.instant());
         contexts.call(call);
         contexts.recordPrice(call.id(), evidence.price(target, call.createdAt()));
         if (job.workerTaskId() != null) tasks.renew(job.workerTaskId(), worker, lease);
@@ -133,6 +134,7 @@ public class CopilotCompactionExecution {
         if (call == null || !callId.equals(call.id()) || !"DISPATCHED".equals(call.state())) return false;
         boolean valid = receipt.summaryPayload() != null && receipt.failureCode() == null;
         if (contexts.result(callId, valid ? "SUCCEEDED" : "FAILED", receipt, clock.instant()) != 1) return false;
+        if (job.boundTaskId() != null) tasks.closeCharge(callId, false, clock.instant());
         contexts.accounting(callId, evidence.receipt(receipt.usageFacts(), contexts.priceSnapshot(callId)));
         operations.settle(job.exerciseId(), callId, valid);
         String cancelled = cancellation(job);
@@ -167,6 +169,7 @@ public class CopilotCompactionExecution {
         var call = contexts.latestCall(id);
         boolean dispatched = call != null && "DISPATCHED".equals(call.state());
         if (dispatched) {
+            if (job.boundTaskId() != null) tasks.closeCharge(call.id(), true, clock.instant());
             contexts.interruptCall(call.id(), reason, clock.instant());
             operations.settle(job.exerciseId(), call.id(), false);
         }
@@ -191,6 +194,7 @@ public class CopilotCompactionExecution {
             var call = contexts.latestCall(id);
             boolean unknown = call != null && "DISPATCHED".equals(call.state());
             if (unknown) {
+                if (job.boundTaskId() != null) tasks.closeCharge(call.id(), true, clock.instant());
                 contexts.interruptCall(call.id(), "MODEL_RESULT_UNKNOWN", clock.instant());
                 operations.settle(job.exerciseId(), call.id(), false);
             }

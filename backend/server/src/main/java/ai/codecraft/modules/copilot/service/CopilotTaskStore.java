@@ -54,10 +54,12 @@ public class CopilotTaskStore {
     private final CopilotDelegationLifecycle delegations;
 
     private final CopilotActivitySignals signals;
+    private final ai.codecraft.modules.copilot.config.CopilotProperties limits;
 
     public CopilotTaskStore(CopilotTaskRepository tasks, IdentityTransactionService identity,
         ExerciseTransactionService exercises, WorkspaceCoordinationStore control, ExerciseModelService models,
-        WorkspaceAiOperationService operations, Clock clock, CopilotProposalRepository proposals, CopilotTestLifecycle tests, CopilotSteerRepository steers, CopilotCompactionRepository contexts, SkillSnapshots skills, CopilotConversationStore conversations, CopilotCommandLifecycle commands, CopilotReferences references, CopilotDelegationLifecycle delegations, CopilotActivitySignals signals) {
+        WorkspaceAiOperationService operations, Clock clock, CopilotProposalRepository proposals, CopilotTestLifecycle tests, CopilotSteerRepository steers, CopilotCompactionRepository contexts, SkillSnapshots skills, CopilotConversationStore conversations, CopilotCommandLifecycle commands, CopilotReferences references, CopilotDelegationLifecycle delegations, CopilotActivitySignals signals, ai.codecraft.modules.copilot.config.CopilotProperties limits) {
+        this.limits = limits;
         this.signals = signals;
         this.conversations = conversations; this.commands = commands; this.references = references; this.delegations = delegations;
         this.tasks = tasks; this.identity = identity; this.exercises = exercises;
@@ -87,13 +89,13 @@ public class CopilotTaskStore {
     public CopilotTaskResponse acceptPrepared(String session, String exercise, String credential, String key, CopilotStartRequest input,
         CopilotReferencesPreparedDTO prepared, StorageMeasurement measurement) {
         return acceptWithReferences(session, exercise, IdentitySecrets.digest(credential), key, input.text(), input.feeAcknowledged(), input.skillIds(),
-            measurement, conversations.resolveMain(session, exercise, input.conversationId()), input.references(), prepared, "MAIN", "");
+            measurement, conversations.resolveMain(session, exercise, input.conversationId()), input.references(), prepared, "MAIN", "", null);
     }
 
     private CopilotTaskResponse acceptWithControlHash(String session, String exercise, String controlHash, String key, String text,
         boolean feeAcknowledged, List<String> selected, StorageMeasurement measurement, String conversation) {
         return acceptWithReferences(session, exercise, controlHash, key, text, feeAcknowledged, selected, measurement, conversation,
-            List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "MAIN", "");
+            List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "MAIN", "", null);
     }
 
     @Transactional
@@ -102,7 +104,7 @@ public class CopilotTaskStore {
         String resolved = conversations.resolve(session, exercise, conversation);
         if (!conversations.isBtw(resolved)) throw new BusinessException(CopilotErrorCode.COPILOT_INVALID_REQUEST);
         return acceptWithReferences(session, exercise, IdentitySecrets.digest(credential), key, text, fee, List.of(), measurement,
-            resolved, List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "BTW", projection);
+            resolved, List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "BTW", projection, null);
     }
 
     /** Admission is called only inside the owner-locked, authorized original tool transaction. */
@@ -111,14 +113,14 @@ public class CopilotTaskStore {
         String projection, StorageMeasurement measurement, String mode) {
         if (!List.of("EXECUTE", "EXPLORE").contains(mode)) throw new BusinessException(CopilotErrorCode.COPILOT_INVALID_REQUEST);
         return acceptWithReferences(parent.sessionHash(), parent.exerciseId(), null, "delegation:" + tool, goal, true, List.of(),
-            measurement, conversation, List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "EXPLORE".equals(mode) ? "EXPLORE" : "CHILD", projection);
+            measurement, conversation, List.of(), new CopilotReferencesPreparedDTO(List.of(), ""), "EXPLORE".equals(mode) ? "EXPLORE" : "CHILD", projection, parent.id());
     }
 
     private CopilotTaskResponse acceptWithReferences(String session, String exercise, String controlHash, String key, String text,
         boolean feeAcknowledged, List<String> selected, StorageMeasurement measurement, String conversation,
-        List<CopilotReferenceSelectionDTO> selections, CopilotReferencesPreparedDTO prepared, String lane, String projection) {
+        List<CopilotReferenceSelectionDTO> selections, CopilotReferencesPreparedDTO prepared, String lane, String projection, String parentId) {
         var grant = identity.authorizeMutation(session);
-        exercises.find(session, exercise);
+        var exerciseRow = exercises.find(session, exercise);
         if (!Set.of("CHILD", "EXPLORE").contains(lane)) control.checkControl(exercise, controlHash);
         validateStart(key, text, feeAcknowledged, selected);
         String fingerprint = references.requestFingerprint(text, selections);
@@ -134,6 +136,10 @@ public class CopilotTaskStore {
         operations.reserve(session, exercise, id, "COPILOT_START", measurement, Math.addExact(START_CREDIT + 2L * (prepared.payload() + projection).getBytes(StandardCharsets.UTF_8).length, skills.additionalBytes(grant.userId(), exercise)));
         var task = new CopilotTaskEntity(id, exercise, grant.userId(), session, key, fingerprint, "QUEUED", null, false, null, null, clock.instant(), null, conversation, lane);
         tasks.insert(task);
+        if (parentId == null) {
+            var deadline = clock.instant().plus(limits.familyDeadline());
+            tasks.family(id, exercise, limits.maxModelCalls(), limits.maxToolSteps(), deadline.isBefore(exerciseRow.deadlineAt()) ? deadline : exerciseRow.deadlineAt());
+        } else tasks.inheritFamily(id, parentId);
         signals.changed(id);
         tasks.referenceCount(id, prepared.pages().size());
         skills.pin(grant.userId(), id, exercise, selected);

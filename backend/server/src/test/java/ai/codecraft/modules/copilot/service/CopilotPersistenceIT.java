@@ -362,7 +362,7 @@ class CopilotPersistenceIT {
 
     @BeforeEach
     void seed() throws Exception {
-        jdbc.execute("TRUNCATE copilot_btw,copilot_followup,copilot_followup_resume,copilot_command,workspace_command,copilot_skill_snapshot,personal_skill_command,personal_skill,personal_skill_version,copilot_context,copilot_compaction_call,copilot_compaction,copilot_steer,copilot_approval_change,copilot_approval_mode,copilot_test_run,copilot_proposal,copilot_tool,copilot_message,copilot_turn,copilot_task,workspace_task_event,workspace_task_stream,workspace_test_stop,workspace_test_task,workspace_mutation,workspace_transition,workspace_operation");
+        jdbc.execute("TRUNCATE copilot_budget_charge,copilot_family_budget,copilot_btw,copilot_followup,copilot_followup_resume,copilot_command,workspace_command,copilot_skill_snapshot,personal_skill_command,personal_skill,personal_skill_version,copilot_context,copilot_compaction_call,copilot_compaction,copilot_steer,copilot_approval_change,copilot_approval_mode,copilot_test_run,copilot_proposal,copilot_tool,copilot_message,copilot_turn,copilot_task,workspace_task_event,workspace_task_stream,workspace_test_stop,workspace_test_task,workspace_mutation,workspace_transition,workspace_operation");
         clock.now = "1".equals(System.getenv("COPILOT_LIVE_DEEPSEEK")) ? Instant.now() : Instant.parse("2026-01-01T00:00:00Z");
         String owner = UUID.randomUUID().toString(); exercise = UUID.randomUUID().toString();
         String instance = UUID.randomUUID().toString(); String preparation = UUID.randomUUID().toString();
@@ -454,7 +454,7 @@ class CopilotPersistenceIT {
         files = mock(ExerciseService.class);
         references = new CopilotReferences(files, mock(TestTaskService.class), mock(CommandTaskService.class), coordination, secrets, json);
         var delegationLifecycle = proxy(new CopilotDelegationLifecycle(sql.getMapper(CopilotDelegationRepository.class), repository, clock), CopilotDelegationLifecycle.class);
-        tasks = proxy(new CopilotTaskStore(repository, identity, lifecycle, coordination, selection, operations, clock, sql.getMapper(CopilotProposalRepository.class), childLifecycle, sql.getMapper(CopilotSteerRepository.class), sql.getMapper(CopilotCompactionRepository.class), skillSnapshots, conversations, commandLifecycle, references, delegationLifecycle, mock(CopilotActivitySignals.class)), CopilotTaskStore.class);
+        tasks = proxy(new CopilotTaskStore(repository, identity, lifecycle, coordination, selection, operations, clock, sql.getMapper(CopilotProposalRepository.class), childLifecycle, sql.getMapper(CopilotSteerRepository.class), sql.getMapper(CopilotCompactionRepository.class), skillSnapshots, conversations, commandLifecycle, references, delegationLifecycle, mock(CopilotActivitySignals.class), limits), CopilotTaskStore.class);
         var contextRepository = sql.getMapper(CopilotCompactionRepository.class);
         compactions = proxy(new CopilotCompactionStore(contextRepository, repository, identity, secrets, lifecycle, coordination, operations, clock, conversations), CopilotCompactionStore.class);
         var callEvidence = new CopilotCallEvidence(new ModelUsageAccounting(new ModelUsageNormalizer(), new ModelPriceCatalog(), new ModelCostCalculator()));
@@ -679,18 +679,20 @@ class CopilotPersistenceIT {
             if (request.toolSpecifications().isEmpty()) {
                 var job = sql.getMapper(CopilotCompactionRepository.class).pending(exercise);
                 assertThat(job.triggerKind()).isEqualTo("AUTO");
+                if (count.get() == 1) return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from("invalid summary")).build(), 100);
                 var dispatched = sql.getMapper(CopilotCompactionRepository.class).latestCall(job.id());
                 return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from(summaryReceipt(new CopilotCompactionDispatchDTO(dispatched, null, null)).summaryPayload())).build(), 100);
             }
             assertThat(ChatMessageSerializer.messagesToJson(request.messages())).contains("non-authoritative historical summary");
-            if (count.get() == 2) return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from(ToolExecutionRequest.builder()
+            if (count.get() == 3) return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from(ToolExecutionRequest.builder()
                 .id("current-model-read").name("view_file").arguments("{\"path\":\"src/Main.java\"}").build())).build(), 100);
             assertThat(request.messages().getLast()).isInstanceOf(ToolExecutionResultMessage.class);
             return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from("Continued")).build(), 100);
         });
         var task = startTask(SESSION, exercise, CONTROL, "automatic-goal", "Continue", true, measurement);
         runner.run(task.id(), UUID.randomUUID().toString());
-        assertThat(count.get()).isEqualTo(3);
+        assertThat(count.get()).isEqualTo(4);
+        assertFamily(task.id(), 8, 0, 4, 0);
         assertThat(tasks.find(SESSION, task.id()).state()).isEqualTo("SUCCEEDED");
         verify(files, times(1)).read(SESSION, exercise, "src/Main.java");
         assertThat(compactions.currentInConversation(SESSION, exercise, null).version()).isEqualTo("1");
@@ -1893,6 +1895,7 @@ class CopilotPersistenceIT {
         assertThat(repository.active(exercise)).isTrue();
         var binding = sql.getMapper(CopilotDelegationRepository.class).pending(parent.id());
         var child = repository.find(binding.childTaskId());
+        assertThat(jdbc.queryForObject("SELECT root_task_id::text FROM copilot_task WHERE id=?::uuid", String.class, child.id())).isEqualTo(parent.id());
         assertThat(child.lane()).isEqualTo("CHILD"); assertThat(child.userId()).isEqualTo(parked.userId());
         assertThat(child.sessionHash()).isEqualTo(parked.sessionHash());
         assertCode(() -> startTask(SESSION, exercise, CONTROL, "upgrade-child", "Escape", true, List.of(), measurement, child.conversationId()), "COPILOT_INVALID_REQUEST");
@@ -2144,6 +2147,9 @@ class CopilotPersistenceIT {
         runner.run(side.id(), UUID.randomUUID().toString());
         assertThat(btw.start(SESSION, exercise, exercise, CONTROL, "recovery-side", input).id()).isEqualTo(side.id());
         assertThat(repository.find(main.id()).state()).isEqualTo("QUEUED");
+        assertFamily(side.id(), 11, 0, 0, 1);
+        assertThat(repository.closeCharge(repository.latestTurn(side.id()).id(), false, clock.instant())).isZero();
+        assertFamily(side.id(), 11, 0, 0, 1);
         verify(driver, never()).call(any(), any(), any(), anyInt(), any());
     }
 
@@ -2715,15 +2721,44 @@ class CopilotPersistenceIT {
     void repeatedIdenticalToolsWithoutProgressStopWithoutAFixedNormalRoundLimit() throws Exception {
         var count = new AtomicInteger();
         when(driver.call(any(), any(), any(), anyInt(), any())).thenAnswer(call -> {
-            var view = ToolExecutionRequest.builder().id("read-" + count.incrementAndGet()).name("view_file").arguments("{\"path\":\"src/Main.java\"}").build();
+            int round = count.incrementAndGet();
+            String args = round % 2 == 0 ? "{\"path\":\"src/Main.java\",\"offset\":1}" : "{\"path\":\"src/Main.java\"}";
+            var view = ToolExecutionRequest.builder().id("read-" + round).name("view_file").arguments(args).build();
             return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from(List.of(view))).build(), 100);
         });
         var task = startTask(SESSION, exercise, CONTROL, "start", "Inspect", true, measurement);
         runner.run(task.id(), UUID.randomUUID().toString());
         assertThat(tasks.find(SESSION, task.id()).state()).isEqualTo("FAILED");
         assertThat(tasks.find(SESSION, task.id()).reason()).isEqualTo("NO_PROGRESS");
-        assertThat(count.get()).isEqualTo(4);
+        assertThat(count.get()).isEqualTo(5);
+        assertFamily(task.id(), 7, 0, 5, 0);
         assertThat(data.quiescent(exercise)).isTrue();
+    }
+
+    @Test void childrenCompeteForLastFamilyCallAndDuplicateSettlementIsHarmless() throws Exception {
+        var parent = beginExplorations(2);
+        var children = sql.getMapper(CopilotDelegationRepository.class).pendingAll(parent.id());
+        jdbc.update("UPDATE copilot_family_budget SET max_model_calls=2 WHERE root_task_id=?::uuid", parent.id());
+        assertFamily(parent.id(), 1, 0, 1, 0);
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var contenders = children.stream().map(child -> pool.submit(() -> {
+                var charge = UUID.randomUUID().toString(); barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                return repository.reserveCharge(child.childTaskId(), charge, "TURN", clock.instant()) == 1 ? charge : "";
+            })).toList();
+            var winners = new java.util.ArrayList<String>();
+            for (var result : contenders) { String charge = result.get(); if (!charge.isEmpty()) winners.add(charge); }
+            assertThat(winners).hasSize(1); assertFamily(parent.id(), 0, 1, 1, 0);
+            assertThat(repository.closeCharge(winners.getFirst(), false, clock.instant())).isOne();
+            assertThat(repository.closeCharge(winners.getFirst(), false, clock.instant())).isZero();
+            assertFamily(parent.id(), 0, 0, 2, 0);
+        }
+    }
+
+    private void assertFamily(String root, int available, int reserved, int settled, int unknown) {
+        var counts = jdbc.queryForMap("SELECT max_model_calls,reserved_model_calls,settled_model_calls,unknown_model_calls FROM copilot_family_budget WHERE root_task_id=?::uuid", root);
+        assertThat(counts).containsEntry("max_model_calls", available + reserved + settled + unknown)
+            .containsEntry("reserved_model_calls", reserved).containsEntry("settled_model_calls", settled).containsEntry("unknown_model_calls", unknown);
     }
 
     @Test

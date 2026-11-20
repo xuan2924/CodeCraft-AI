@@ -178,6 +178,7 @@ public class CopilotExecutionStore {
         boolean converted = ticket.textHistory();
         var request = prepared.plan().projection().request();
         tasks.initializePlanningRevision(task.id(), String.valueOf(exercise.revision()));
+        tasks.reserveCall(id, turn.id(), "TURN", clock.instant());
         tasks.turn(turn);
         skills.markExplicitLoaded(task.userId(), task.id(), turn.createdAt());
         tasks.configuration(turn.id(), prepared.configurationPayload());
@@ -221,6 +222,7 @@ public class CopilotExecutionStore {
         if (tasks.response(turnId, tools ? "TOOLS" : "SUCCEEDED", message, input, output, total, input == null || output == null, evidence.usage(usage), clock.instant()) != 1) {
             throw new IllegalStateException("Model response lost its dispatch marker");
         }
+        tasks.closeCharge(turnId, false, clock.instant());
         tasks.accounting(turnId, evidence.receipt(evidence.facts(usage), tasks.priceSnapshot(turnId)));
         signals.changed(id);
         // Keep the batch's emergency pairing credit until every tool has a durable result.
@@ -276,6 +278,7 @@ public class CopilotExecutionStore {
         if (start + requests.size() > assistant.toolExecutionRequests().size()
             || !assistant.toolExecutionRequests().subList(start, start + requests.size()).equals(requests)) throw new IllegalStateException("Read window changed");
         for (int offset = 0; offset < requests.size(); offset++) if (tasks.toolAt(turnId, start + offset) != null) return List.of();
+        tasks.consumeSteps(id, requests.size(), clock.instant());
         var result = new ArrayList<CopilotToolEntity>();
         for (int offset = 0; offset < requests.size(); offset++) {
             var request = requests.get(offset);
@@ -483,6 +486,7 @@ public class CopilotExecutionStore {
         }
         var turn = tasks.latestTurn(id);
         if (turn != null && "DISPATCHED".equals(turn.state())) {
+            tasks.closeCharge(turn.id(), true, clock.instant());
             tasks.failTurn(turn.id(), "FAILED", reason, clock.instant());
             operations.settle(task.exerciseId(), turn.id(), false);
         }
@@ -505,6 +509,7 @@ public class CopilotExecutionStore {
         if (unsettledEffects(id)) return;
         var turn = tasks.latestTurn(id);
         if (turn != null && "DISPATCHED".equals(turn.state())) {
+            tasks.closeCharge(turn.id(), true, clock.instant());
             tasks.failTurn(turn.id(), "INTERRUPTED", "MODEL_RESULT_UNKNOWN", clock.instant());
             operations.settle(task.exerciseId(), turn.id(), false);
         }
