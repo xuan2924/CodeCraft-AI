@@ -33,7 +33,7 @@ func (r *Runner) ConfigureEgress(ctx context.Context, coordinator string) error 
 				return err
 			}
 		} else {
-			r.blocked = true
+			r.noteUncertain(record)
 		}
 	}
 	return nil

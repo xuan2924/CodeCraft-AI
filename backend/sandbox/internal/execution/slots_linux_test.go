@@ -97,6 +97,30 @@ func TestParallelSlotsReachDockerAndPreserveWorkspaceExclusion(t *testing.T) {
 	}
 }
 
+func TestRecoveringRiskSlotCountsOnceAndLeavesThreeOtherWorkspaces(t *testing.T) {
+	a := commandInput()
+	r := &Runner{active: map[string]Input{}, concurrency: 4}
+	r.noteUncertain(Result{Input: a, Reason: "container_create_unconfirmed"})
+	r.reserve(a)
+	if used, _, ready := r.Capacity(); used != 1 || !ready {
+		t.Fatalf("recovering execution counted twice or globally blocked: %d %v", used, ready)
+	}
+	delete(r.active, a.ExecutionID)
+	if !r.capacityBusy(a) {
+		t.Fatal("uncertain workspace was admitted")
+	}
+	for _, id := range []string{"B", "C", "D"} {
+		in := Input{ExecutionID: id, WorkspaceID: id, ExerciseID: id}
+		if r.capacityBusy(in) {
+			t.Fatalf("unrelated workspace %s rejected", id)
+		}
+		r.reserve(in)
+	}
+	if !r.capacityBusy(Input{WorkspaceID: "E"}) {
+		t.Fatal("fifth slot admitted")
+	}
+}
+
 func TestSlotConfigurationAndExerciseAliasExclusion(t *testing.T) {
 	r := &Runner{active: map[string]Input{}, concurrency: 4}
 	for _, n := range []int{0, 65} {

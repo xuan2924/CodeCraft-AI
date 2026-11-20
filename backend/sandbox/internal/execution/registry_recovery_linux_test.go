@@ -345,7 +345,7 @@ func TestRegistryRecoveryRetainsContainerWhenReceiptPrecedesResult(t *testing.T)
 	if err != nil || result.ContainerID != containerID || result.State != "INTERRUPTED" || result.Quiescent || result.Version <= 2 {
 		t.Fatalf("lost uncertain execution ownership: result=%+v err=%v", result, err)
 	}
-	if _, err := runner.Run(context.Background(), recoveryInput()); !errors.Is(err, execution.ErrBusy) {
-		t.Fatalf("unresolved container released execution capacity: %v", err)
+	if used, max, ready := runner.Capacity(); used != 1 || max != 4 || !ready {
+		t.Fatalf("known container should isolate only its workspace: %d/%d ready=%v", used, max, ready)
 	}
 }

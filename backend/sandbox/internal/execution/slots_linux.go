@@ -13,14 +13,26 @@ func (r *Runner) noteUncertain(record Result) {
 	if r.uncertain == nil {
 		r.uncertain = make(map[string]UncertainSlot)
 	}
+	r.uncertain[record.Input.ExecutionID] = slotFrom(record)
+}
+
+func slotFrom(record Result) UncertainSlot {
 	reason := record.Reason
 	if reason == "" {
 		reason = "execution_or_cleanup_unconfirmed"
 	}
-	r.uncertain[record.Input.ExecutionID] = UncertainSlot{record.Input.ExecutionID, record.Input.WorkspaceID, record.Input.ExerciseID, record.ContainerID, reason}
+	return UncertainSlot{record.Input.ExecutionID, record.Input.WorkspaceID, record.Input.ExerciseID, record.ContainerID, reason}
 }
 
-func (r *Runner) hasUncertain(id string) bool { _, ok := r.uncertain[id]; return ok }
+func (r *Runner) occupiedSlotsLocked() int {
+	n := len(r.active)
+	for id := range r.uncertain {
+		if _, live := r.active[id]; !live {
+			n++
+		}
+	}
+	return n
+}
 
 func (r *Runner) UncertainSlots() []UncertainSlot {
 	r.mu.Lock()
@@ -63,16 +75,21 @@ func (r *Runner) Configure(concurrency int, network, proxy string) error {
 func (r *Runner) Capacity() (int, int, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.active), r.concurrency, !r.blocked && !r.closed
+	return r.occupiedSlotsLocked(), r.concurrency, !r.blocked && !r.registryFault.Load() && !r.closed
 }
 
 // Caller owns mu. A workspace and its exercise each hold an exclusive slot.
 func (r *Runner) capacityBusy(input Input) bool {
-	if len(r.active) >= r.concurrency {
+	if r.occupiedSlotsLocked() >= r.concurrency {
 		return true
 	}
 	for _, current := range r.active {
 		if current.WorkspaceID == input.WorkspaceID || (input.ExerciseID != "" && current.ExerciseID == input.ExerciseID) {
+			return true
+		}
+	}
+	for _, slot := range r.uncertain {
+		if slot.WorkspaceID == input.WorkspaceID || (input.ExerciseID != "" && slot.ExerciseID == input.ExerciseID) {
 			return true
 		}
 	}

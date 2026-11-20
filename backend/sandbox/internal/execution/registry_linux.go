@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,6 +50,7 @@ type Runner struct {
 	terminalEnvironment func(context.Context, Input) ([]string, error)
 	stateMu             sync.Mutex                         // Orders durable intent and result publication.
 	pendingTerminals    map[string]map[string]TaskIdentity // workspace -> unresolved terminals; protected by stateMu
+	registryFault       atomic.Bool                        // sticky: a failed publication requires operator reconciliation/restart
 	blocked             bool
 	running             bool
 	uncertain           map[string]UncertainSlot
@@ -143,13 +145,20 @@ func (r *Runner) Wait() {
 	}
 }
 
-func (r *Runner) inventory(ctx context.Context) error {
+func (r *Runner) inventory(ctx context.Context) (scanErr error) {
+	defer func() {
+		if scanErr != nil {
+			r.blocked = true
+		}
+	}()
+	nextUncertain := make(map[string]UncertainSlot)
+	nodeBlocked := false
 	entries, err := os.ReadDir(r.root)
 	if err != nil {
 		return err
 	}
 	// Inventory needs identities only; do not retain all historical log/report bodies.
-	records := map[string]string{}
+	records := map[string]UncertainSlot{}
 	for _, entry := range entries {
 		if entry.Name() == ".lock" || entry.Name() == ".epoch" || strings.HasPrefix(entry.Name(), ".stage-") || strings.HasPrefix(entry.Name(), ".corrupt-") || strings.HasSuffix(entry.Name(), ".meta") {
 			continue
@@ -174,7 +183,8 @@ func (r *Runner) inventory(ctx context.Context) error {
 			return err
 		}
 		r.indexTerminal(record)
-		records[id] = record.ContainerID
+		slot := slotFrom(record)
+		records[id] = slot
 		if task := record.Input.TaskID; task != "" {
 			if previous, exists := r.tasks[task]; exists && previous != id {
 				return errors.New("task has conflicting execution identities")
@@ -182,10 +192,10 @@ func (r *Runner) inventory(ctx context.Context) error {
 			r.tasks[task] = id
 		}
 		if !record.Quiescent || record.Cleanup != "SUCCEEDED" || (record.Input.TaskID != "" && record.CopyCleanup != "SUCCEEDED") {
-			r.blocked = true
-			r.noteUncertain(record)
-		} else {
-			delete(r.uncertain, id)
+			nextUncertain[id] = slot
+			if record.Reason == "registry_evidence_lost" {
+				nodeBlocked = true
+			}
 		}
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -211,13 +221,14 @@ func (r *Runner) inventory(ctx context.Context) error {
 		return fmt.Errorf("execution inventory unavailable: %w", err)
 	}
 	for _, found := range containers {
-		containerID, ok := records[found.Labels["codecraft.execution.id"]]
-		if !ok || found.Labels["codecraft.execution.owner"] != r.owner || containerID != found.ID {
+		slot, ok := records[found.Labels["codecraft.execution.id"]]
+		if !ok || found.Labels["codecraft.execution.owner"] != r.owner || slot.ContainerID != found.ID {
 			return errors.New("unregistered execution requires reconciliation")
 		}
 		// A retained container, even if marked quiescent in its record, requires
 		// reconciliation before admitting another execution after restart.
-		r.blocked = true
+		slot.Reason = "retained_container"
+		nextUncertain[slot.ExecutionID] = slot
 	}
 	if r.coordinator != "" {
 		networks, err := r.docker.NetworkList(call, network.ListOptions{Filters: filters.NewArgs(filters.Arg("label", "codecraft.execution.volume="+r.volume))})
@@ -226,10 +237,16 @@ func (r *Runner) inventory(ctx context.Context) error {
 		}
 		// Leftover network side effects also require reconciliation; a failed
 		// cleanup receipt must not be forgotten when another worker finishes.
-		if len(networks) != 0 {
-			r.blocked = true
+		for _, net := range networks {
+			id := net.Labels["codecraft.execution.id"]
+			slot, ok := records[id]
+			if !ok || net.Labels["codecraft.execution.owner"] != r.owner || net.Name != r.executionNetwork(id) {
+				return errors.New("unregistered execution network")
+			}
+			nextUncertain[id] = slot
 		}
 	}
+	r.uncertain, r.blocked = nextUncertain, nodeBlocked
 	return nil
 }
 
@@ -362,7 +379,12 @@ func (r *Runner) persist(result Result) error {
 
 // Caller owns stateMu. An active worker cannot overwrite a previously durable
 // stop/timeout intent. Terminal publication is the natural-completion commit point.
-func (r *Runner) persistOrdered(result Result) error {
+func (r *Runner) persistOrdered(result Result) (persistErr error) {
+	defer func() {
+		if persistErr != nil {
+			r.registryFault.Store(true)
+		}
+	}()
 	previous, err := r.Query(context.TODO(), result.Input.ExecutionID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -424,6 +446,11 @@ func (r *Runner) persistOrdered(result Result) error {
 }
 
 func (r *Runner) writeRegistry(destination string, data []byte) (err error) {
+	defer func() {
+		if err != nil {
+			r.registryFault.Store(true)
+		}
+	}()
 	file, err := os.CreateTemp(r.root, ".stage-"+destination+"-")
 	if err != nil {
 		return err

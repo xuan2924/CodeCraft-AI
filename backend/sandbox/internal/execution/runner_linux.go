@@ -155,10 +155,13 @@ func (r *Runner) register(ctx context.Context, input Input, prepare func() error
 		return previous, false, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
+		if ctx.Err() == nil {
+			r.blocked = true
+		}
 		r.mu.Unlock()
 		return Result{}, false, err
 	}
-	if r.capacityBusy(input) || r.blocked || r.closed {
+	if r.capacityBusy(input) || r.blocked || r.registryFault.Load() || r.closed {
 		r.mu.Unlock()
 		return Result{}, false, ErrBusy
 	}
@@ -220,14 +223,15 @@ func (r *Runner) finished(ctx context.Context, result Result) {
 	defer r.mu.Unlock()
 	delete(r.active, result.Input.ExecutionID)
 	r.running = len(r.active) != 0
-	if err != nil || !result.Quiescent || result.Cleanup != "SUCCEEDED" || !durable.Quiescent || durable.Cleanup != "SUCCEEDED" || durable.CopyCleanup == "FAILED" || (durable.Input.TaskID != "" && durable.CopyCleanup != "SUCCEEDED") {
+	if err != nil {
 		r.blocked = true
+	}
+	if err != nil || !result.Quiescent || result.Cleanup != "SUCCEEDED" || !durable.Quiescent || durable.Cleanup != "SUCCEEDED" || durable.CopyCleanup == "FAILED" || (durable.Input.TaskID != "" && durable.CopyCleanup != "SUCCEEDED") {
 		r.noteUncertain(result)
 	} else {
 		delete(r.uncertain, result.Input.ExecutionID)
 	}
-	if !r.running && err == nil && !r.hasUncertain(result.Input.ExecutionID) {
-		r.blocked = false
+	if !r.running && err == nil && !r.blocked && result.Quiescent && result.Cleanup == "SUCCEEDED" {
 		r.stateMu.Lock()
 		defer r.stateMu.Unlock()
 		if err := r.inventory(context.WithoutCancel(ctx)); err != nil {

@@ -129,8 +129,12 @@ func (r *Runner) repairResults(ctx context.Context) error {
 			return statErr
 		}
 		now := time.Now().UTC()
+		reason := "registry_evidence_lost"
+		if queryErr == nil {
+			reason = "container_create_unconfirmed"
+		}
 		record = Result{Input: receipt.Input, StartedAt: receipt.StartedAt, ContainerID: receipt.ContainerID,
-			Version: receipt.Version + 1, CounterUncertain: receipt.CounterUncertain, State: "INTERRUPTED", Reason: "registry_evidence_lost", FinishedAt: &now, Cleanup: "PENDING", LogsIncomplete: true}
+			Version: receipt.Version + 1, CounterUncertain: receipt.CounterUncertain, State: "INTERRUPTED", Reason: reason, FinishedAt: &now, Cleanup: "PENDING", LogsIncomplete: true}
 		if receipt.Input.TaskID != "" {
 			record.CopyCleanup = "PENDING"
 		}

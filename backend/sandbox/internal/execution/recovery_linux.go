@@ -35,6 +35,10 @@ func (r *Runner) RecoverMonitored(owner context.Context, id string, monitor Inpu
 	if record.Input.Purpose == "COMMAND" && monitor == nil {
 		return errors.New("development commands require a workspace monitor")
 	}
+	if slot, known := r.uncertain[id]; known && slot.Reason == "retained_container" && record.ContainerID != "" {
+		// Physical inventory takes precedence over an earlier clean snapshot.
+		record.Cleanup = "PENDING"
+	}
 	if record.Quiescent && record.Cleanup == "SUCCEEDED" && (record.Input.TaskID == "" || record.CopyCleanup == "SUCCEEDED") {
 		if record.StreamID == "" {
 			return r.persist(record)
