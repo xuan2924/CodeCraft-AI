@@ -37,9 +37,6 @@ func (r *Runner) recoverOrphans(ctx context.Context) error {
 		}
 		record, queryErr := r.Query(ctx, id)
 		previous, metaErr := r.readRecoveryReceipt(id)
-		if queryErr != nil && metaErr != nil {
-			return errors.New("container without local registration")
-		}
 		if queryErr == nil && record.ContainerID != "" {
 			if record.ContainerID != item.ID {
 				return errors.New("registered container identity mismatch")
