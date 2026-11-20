@@ -25,7 +25,7 @@ func (r *Runner) RecoverMonitored(owner context.Context, id string, monitor Inpu
 	if r.closed {
 		return ErrBusy
 	}
-	if r.running {
+	if _, live := r.active[id]; live {
 		return nil
 	}
 	record, err := r.Query(owner, id)

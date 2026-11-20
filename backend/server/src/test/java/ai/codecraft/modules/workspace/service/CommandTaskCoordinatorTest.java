@@ -13,7 +13,6 @@ import ai.codecraft.modules.identity.model.exception.IdentityFailure;
 import ai.codecraft.modules.workspace.gateway.SandboxWorkspaceGateway;
 import ai.codecraft.modules.workspace.model.entity.CommandTaskEntity;
 import ai.codecraft.workspace.v1.CommandSnapshot;
-import ai.codecraft.workspace.v1.ExecutionInventory;
 import ai.codecraft.workspace.v1.StopTaskResponse;
 import ai.codecraft.workspace.v1.TestEvidencePruningReceipt;
 import io.grpc.Status;
@@ -31,12 +30,13 @@ class CommandTaskCoordinatorTest {
     @Test void lostStartResponseIsQueriedThenFencedRatherThanReplayed() {
         var accepted = task(false);
         var dispatched = task(true);
-        when(sandbox.inventoryFor(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(""), org.mockito.ArgumentMatchers.eq(""))).thenReturn(ExecutionInventory.newBuilder().setHostEpoch(HOST).build());
+        when(sandbox.executionHostEpoch(accepted.workspaceInstanceId())).thenReturn(HOST);
         when(store.claim("task", HOST)).thenReturn(true, false);
         when(store.find("task")).thenReturn(dispatched);
         when(sandbox.startCommand(dispatched)).thenThrow(Status.UNAVAILABLE.asRuntimeException());
         when(sandbox.stopCommand(dispatched)).thenReturn(cancelled());
         assertThatThrownBy(() -> coordinator.observe(accepted)).isInstanceOf(StatusRuntimeException.class);
+        verify(sandbox, never()).inventoryFor(any(), any(), any());
         coordinator.observe(dispatched);
         verify(sandbox, times(1)).startCommand(dispatched);
         verify(sandbox).command(dispatched);

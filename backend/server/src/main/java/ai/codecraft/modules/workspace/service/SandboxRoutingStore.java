@@ -40,9 +40,12 @@ public class SandboxRoutingStore {
             throw new BusinessException(WorkspaceErrorCode.WORKSPACE_UNAVAILABLE);
         }
     }
-    public void requireExecutionReady(String instance) {
+    public String requireExecutionHostEpoch(String instance) {
         var node = forInstance(instance);
-        if (!node.ready() || node.free() == 0) throw new BusinessException(WorkspaceErrorCode.WORKSPACE_UNAVAILABLE);
+        if (!node.ready() || node.free() <= 0 || node.hostEpoch() == null || !node.hostEpoch().matches("[A-Z2-7]{26}")) {
+            throw new BusinessException(WorkspaceErrorCode.WORKSPACE_UNAVAILABLE);
+        }
+        return node.hostEpoch();
     }
     public SandboxNodeDTO forInstance(String instance) { return require(repository.instance(instance)); }
     public SandboxNodeDTO forExercise(String exercise) { return require(repository.bound(exercise)); }

@@ -5,6 +5,33 @@ import (
 	"net/url"
 )
 
+// UncertainSlot describes an owned execution whose completion or cleanup is unresolved.
+type UncertainSlot struct{ ExecutionID, WorkspaceID, ExerciseID, ContainerID, Reason string }
+
+// Caller owns mu during updates (or owns the unpublished runner at startup).
+func (r *Runner) noteUncertain(record Result) {
+	if r.uncertain == nil {
+		r.uncertain = make(map[string]UncertainSlot)
+	}
+	reason := record.Reason
+	if reason == "" {
+		reason = "execution_or_cleanup_unconfirmed"
+	}
+	r.uncertain[record.Input.ExecutionID] = UncertainSlot{record.Input.ExecutionID, record.Input.WorkspaceID, record.Input.ExerciseID, record.ContainerID, reason}
+}
+
+func (r *Runner) hasUncertain(id string) bool { _, ok := r.uncertain[id]; return ok }
+
+func (r *Runner) UncertainSlots() []UncertainSlot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	slots := make([]UncertainSlot, 0, len(r.uncertain))
+	for _, slot := range r.uncertain {
+		slots = append(slots, slot)
+	}
+	return slots
+}
+
 // Configure sets deployment limits before the runner is published to workers.
 // Commands remain offline unless an isolated network and proxy are both supplied.
 func (r *Runner) Configure(concurrency int, network, proxy string) error {

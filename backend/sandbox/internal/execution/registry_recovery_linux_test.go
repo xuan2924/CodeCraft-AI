@@ -113,6 +113,45 @@ func TestRegistryRecoveryRetriesCopyCleanupWithoutChangingTerminalOutcome(t *tes
 	}
 }
 
+func TestRecoverCopyWhileUnrelatedExecutionIsActive(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	first, second := recoveryInput(), recoveryInput()
+	now := time.Now().UTC()
+	for _, in := range []*execution.Input{&first, &second} {
+		in.TaskID, in.ExerciseID = identifier(), identifier()
+		in.ProblemID, in.ProblemVersion = "cart-total", "1.0.1"
+		writeRegistryFixture(t, root, in.ExecutionID+".json", execution.Result{Input: *in, State: "STOPPED", StartedAt: now, FinishedAt: &now, Version: 1, Quiescent: true, Cleanup: "SUCCEEDED", CopyCleanup: "FAILED"})
+	}
+	r, err := execution.New(ctx, registryEngine(t, []any{}), root, "fixture-volume", identifier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if slots := r.UncertainSlots(); len(slots) != 2 {
+		t.Fatalf("missing owned risk slots: %v", slots)
+	}
+	entered, release, cleaned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer r.Wait()
+	defer close(release)
+	if err = r.Recover(ctx, first.ExecutionID, func(context.Context, execution.Result) error { close(entered); <-release; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first recovery did not start")
+	}
+	if err = r.Recover(ctx, second.ExecutionID, func(context.Context, execution.Result) error { close(cleaned); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cleaned:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second cleanup blocked behind first")
+	}
+}
+
 func TestRegistryRecoveryCancellationSurvivesRestartAndRejectsLateStart(t *testing.T) {
 	root, owner := t.TempDir(), identifier()
 	engine := registryEngine(t, []any{})

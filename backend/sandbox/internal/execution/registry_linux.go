@@ -51,6 +51,7 @@ type Runner struct {
 	pendingTerminals    map[string]map[string]TaskIdentity // workspace -> unresolved terminals; protected by stateMu
 	blocked             bool
 	running             bool
+	uncertain           map[string]UncertainSlot
 	active              map[string]Input
 	concurrency         int
 	commandNetwork      string
@@ -80,7 +81,7 @@ func New(ctx context.Context, docker *client.Client, root, volume, owner string)
 		lock.Close()
 		return nil, fmt.Errorf("execution registry already owned: %w", err)
 	}
-	r := &Runner{docker: docker, root: root, volume: volume, owner: owner, lock: lock, tasks: map[string]string{}, active: map[string]Input{}, concurrency: 4, epoch: rand.Text(), terminalIdleTimeout: defaultTerminalIdleTimeout, now: time.Now}
+	r := &Runner{docker: docker, root: root, volume: volume, owner: owner, lock: lock, tasks: map[string]string{}, active: map[string]Input{}, uncertain: map[string]UncertainSlot{}, concurrency: 4, epoch: rand.Text(), terminalIdleTimeout: defaultTerminalIdleTimeout, now: time.Now}
 	// Each process durably fences all previous dispatch generations before it
 	// inspects/repairs evidence or permits RPC admission.
 	if err = r.writeRegistry(".epoch", []byte(r.epoch)); err != nil {
@@ -182,6 +183,9 @@ func (r *Runner) inventory(ctx context.Context) error {
 		}
 		if !record.Quiescent || record.Cleanup != "SUCCEEDED" || (record.Input.TaskID != "" && record.CopyCleanup != "SUCCEEDED") {
 			r.blocked = true
+			r.noteUncertain(record)
+		} else {
+			delete(r.uncertain, id)
 		}
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)

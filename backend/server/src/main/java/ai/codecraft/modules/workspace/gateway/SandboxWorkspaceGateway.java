@@ -115,7 +115,14 @@ public class SandboxWorkspaceGateway {
         return client(instance).deleteWorkspace(QueryWorkspaceRequest.newBuilder().setWorkspaceInstanceId(instance).build());
     }
 
-    public void ensureExecutionReady(String instance) { if (routes != null) routes.requireExecutionReady(instance); }
+    public String executionHostEpoch(String instance) {
+        if (routes != null) return routes.requireExecutionHostEpoch(instance);
+        var status = client().nodeStatus(ai.codecraft.workspace.v1.NodeStatusRequest.getDefaultInstance());
+        if (!status.getReady() || status.getActiveSlots() >= status.getMaxSlots() || !status.getHostEpoch().matches("[A-Z2-7]{26}")) {
+            throw new ai.codecraft.common.exception.BusinessException(ai.codecraft.modules.workspace.model.exception.WorkspaceErrorCode.WORKSPACE_UNAVAILABLE);
+        }
+        return status.getHostEpoch();
+    }
 
     public java.util.List<String> nodeIds() { return clients == null ? java.util.List.of("default") : clients.nodeIds(); }
 

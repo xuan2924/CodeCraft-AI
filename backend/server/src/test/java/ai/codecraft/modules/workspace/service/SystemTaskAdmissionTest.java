@@ -122,6 +122,22 @@ class SystemTaskAdmissionTest {
         org.mockito.Mockito.verify(sandbox, org.mockito.Mockito.never()).stopTask(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
+    @Test void firstDispatchUsesStatusEpochWithoutPhysicalInventory() {
+        var task = new Fixture().task(false, null);
+        var store = mock(TestTaskStore.class);
+        var sandbox = mock(SandboxWorkspaceGateway.class);
+        String epoch = "A".repeat(26);
+        when(sandbox.executionHostEpoch("workspace")).thenReturn(epoch);
+        when(store.claim(task, epoch)).thenReturn(true);
+        when(store.find(task.id())).thenReturn(task);
+        when(sandbox.startTest(task, null)).thenThrow(io.grpc.Status.UNAVAILABLE.asRuntimeException());
+        var worker = new TestTaskCoordinator(store, sandbox, null, null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> worker.observe(task)).isInstanceOf(io.grpc.StatusRuntimeException.class);
+        org.mockito.Mockito.verify(sandbox).startTest(task, null);
+        org.mockito.Mockito.verify(sandbox, org.mockito.Mockito.never()).inventoryFor(anyString(), anyString(), anyString());
+        worker.close();
+    }
+
     @Test void offlineExpiryCommitsQuiescenceBeforeAnyGoProbe() {
         var fixture = new Fixture();
         var sandbox = mock(SandboxWorkspaceGateway.class);

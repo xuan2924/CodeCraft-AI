@@ -37,10 +37,15 @@ public class TestTaskCoordinator {
         this.store = store; this.sandbox = sandbox; this.coordination = coordination; this.fences = fences;
     }
 
+    private final java.util.concurrent.ThreadPoolExecutor stopHints = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+        java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1),
+        Thread.ofPlatform().name("test-stop-hint").factory(), new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+    @jakarta.annotation.PreDestroy public void close() { stopHints.shutdownNow(); }
+
     @org.springframework.context.event.EventListener
     public void wake(ai.codecraft.infrastructure.tasks.TaskWakeup hint) {
         if (hint.lane() == ai.codecraft.infrastructure.tasks.TaskWakeup.Lane.TEST_STOP) {
-            for (var stop : store.pendingStops()) tryStop(stop);
+            stopHints.execute(() -> { for (var stop : store.pendingStops()) tryStop(stop); });
         }
     }
 
@@ -129,11 +134,9 @@ public class TestTaskCoordinator {
     }
 
     public void observe(TestTaskEntity original) {
-        if (!original.dispatched() && !original.quiescent()) {
-            if (store.expireUndispatched(original)) return;
-            sandbox.ensureExecutionReady(original.workspaceInstanceId());
-        }
-        String hostEpoch = original.dispatched() ? original.hostEpoch() : sandbox.inventoryFor(original.workspaceInstanceId(), "", "").getHostEpoch();
+        if (original.quiescent() && !original.dispatched()) return;
+        if (!original.dispatched() && store.expireUndispatched(original)) return;
+        String hostEpoch = original.dispatched() ? original.hostEpoch() : sandbox.executionHostEpoch(original.workspaceInstanceId());
         if (store.claim(original, hostEpoch)) {
             // A lost response remains dispatched forever. The next observation
             // queries the same ID rather than launching a replacement container.

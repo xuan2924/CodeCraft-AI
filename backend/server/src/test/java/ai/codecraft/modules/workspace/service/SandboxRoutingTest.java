@@ -47,7 +47,7 @@ class SandboxRoutingTest {
         when(repository.bound("exercise")).thenReturn("default");
         var store = new SandboxRoutingStore(repository, Clock.fixed(now, ZoneOffset.UTC));
         assertThat(store.forInstance("workspace")).isEqualTo(blocked);
-        assertThatThrownBy(() -> store.requireExecutionReady("workspace")).hasMessage("WORKSPACE_UNAVAILABLE");
+        assertThatThrownBy(() -> store.requireExecutionHostEpoch("workspace")).hasMessage("WORKSPACE_UNAVAILABLE");
         assertThatThrownBy(() -> store.admitExecution("exercise")).hasMessage("WORKSPACE_UNAVAILABLE");
         assertThatThrownBy(() -> SandboxRoutingStore.select(List.of(blocked), now)).hasMessage("WORKSPACE_UNAVAILABLE");
         var available = node("default", 0, 0, true);

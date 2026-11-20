@@ -222,7 +222,11 @@ func (r *Runner) finished(ctx context.Context, result Result) {
 	r.running = len(r.active) != 0
 	if err != nil || !result.Quiescent || result.Cleanup != "SUCCEEDED" || !durable.Quiescent || durable.Cleanup != "SUCCEEDED" || durable.CopyCleanup == "FAILED" || (durable.Input.TaskID != "" && durable.CopyCleanup != "SUCCEEDED") {
 		r.blocked = true
-	} else if !r.running {
+		r.noteUncertain(result)
+	} else {
+		delete(r.uncertain, result.Input.ExecutionID)
+	}
+	if !r.running && err == nil && !r.hasUncertain(result.Input.ExecutionID) {
 		r.blocked = false
 		r.stateMu.Lock()
 		defer r.stateMu.Unlock()
