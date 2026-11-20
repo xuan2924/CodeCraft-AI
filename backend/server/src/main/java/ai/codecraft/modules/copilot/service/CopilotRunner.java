@@ -145,6 +145,7 @@ public class CopilotRunner {
                     if (!store.completeTool(id, worker, tool, (ToolOutcome.Completed) outcome,
                         position + 1 == assistant.toolExecutionRequests().size())) return;
                 }
+                if (store.yieldAfterBatch(id, worker, batch.id())) return;
             }
             interrupted(id, worker);
         } catch (InterruptedException interrupted) {

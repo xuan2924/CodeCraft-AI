@@ -6,7 +6,7 @@ ALTER TABLE copilot_task ALTER COLUMN root_task_id SET NOT NULL;
 CREATE INDEX copilot_task_family_queue ON copilot_task(root_task_id,runnable_sequence);
 
 CREATE TABLE copilot_family_budget (
-  root_task_id uuid PRIMARY KEY REFERENCES copilot_task(id) ON DELETE CASCADE,
+  root_task_id uuid PRIMARY KEY,
   exercise_id uuid NOT NULL, deadline_at timestamptz NOT NULL,
   max_model_calls integer NOT NULL CHECK(max_model_calls>0),
   reserved_model_calls integer NOT NULL DEFAULT 0 CHECK(reserved_model_calls>=0),
@@ -17,7 +17,7 @@ CREATE TABLE copilot_family_budget (
   used_tool_steps integer NOT NULL DEFAULT 0 CHECK(used_tool_steps BETWEEN 0 AND max_tool_steps)
 );
 CREATE TABLE copilot_budget_charge (
-  charge_id uuid PRIMARY KEY, root_task_id uuid NOT NULL REFERENCES copilot_family_budget(root_task_id) ON DELETE CASCADE,
+  charge_id uuid PRIMARY KEY, root_task_id uuid NOT NULL,
   task_id uuid NOT NULL, kind text NOT NULL CHECK(kind IN ('TURN','COMPACTION')),
   state text NOT NULL CHECK(state IN ('RESERVED','SETTLED','UNKNOWN_OCCUPIED')),
   created_at timestamptz NOT NULL, settled_at timestamptz

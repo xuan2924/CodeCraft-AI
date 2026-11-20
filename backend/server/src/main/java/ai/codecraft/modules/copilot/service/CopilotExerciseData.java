@@ -32,6 +32,8 @@ public class CopilotExerciseData implements ExerciseDataContributor {
         repository.deleteForkMessages(exerciseId);
         repository.deleteMessages(exerciseId);
         repository.deleteTurns(exerciseId);
+        repository.deleteBudgetCharges(exerciseId);
+        repository.deleteFamilyBudgets(exerciseId);
         repository.deleteTasks(exerciseId);
         repository.deleteBtw(exerciseId);
         repository.deleteConversations(exerciseId);

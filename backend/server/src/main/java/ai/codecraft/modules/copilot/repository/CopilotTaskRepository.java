@@ -76,9 +76,14 @@ public interface CopilotTaskRepository extends CopilotFamilyBudget {
     int noProgress(String id);
     @Select("SELECT id::text FROM copilot_task WHERE state='STOPPING' ORDER BY created_at,id LIMIT 100")
     List<String> stopping();
-    @Select("SELECT id::text FROM copilot_task WHERE state='QUEUED' ORDER BY created_at,id LIMIT 100")
+    String RUNNABLE = "q.state='QUEUED' AND NOT q.stop_requested AND NOT EXISTS (SELECT 1 FROM copilot_task busy WHERE busy.root_task_id=q.root_task_id AND busy.worker_id IS NOT NULL AND busy.state IN ('RUNNING','STOPPING'))";
+    String NEXT_SEQUENCE = "nextval('copilot_task_runnable_sequence_seq')";
+    @Select("SELECT id::text FROM (SELECT DISTINCT ON (q.root_task_id) q.id,q.runnable_sequence FROM copilot_task q WHERE " + RUNNABLE
+        + " ORDER BY q.root_task_id,q.runnable_sequence,q.id) families ORDER BY runnable_sequence,id LIMIT 100")
     List<String> queued();
-    @Update("UPDATE copilot_task SET state='RUNNING',worker_id=#{worker}::uuid,worker_not_after=#{until} WHERE id=#{id}::uuid AND state='QUEUED' AND NOT stop_requested")
+    @Select("SELECT EXISTS(SELECT 1 FROM copilot_task q WHERE " + RUNNABLE + " AND q.root_task_id<>(SELECT root_task_id FROM copilot_task WHERE id=#{id}::uuid))")
+    boolean otherFamilyQueued(String id);
+    @Update("UPDATE copilot_task q SET state='RUNNING',worker_id=#{worker}::uuid,worker_not_after=#{until} WHERE q.id=#{id}::uuid AND " + RUNNABLE)
     int claim(String id, String worker, Instant until);
     @Update("UPDATE copilot_task SET worker_not_after=#{until} WHERE id=#{id}::uuid AND worker_id=#{worker}::uuid AND state IN ('RUNNING','STOPPING')")
     int renew(String id, String worker, Instant until);
@@ -86,11 +91,11 @@ public interface CopilotTaskRepository extends CopilotFamilyBudget {
     void stop(String id, Instant now);
     @Update("UPDATE copilot_task SET state=#{state},reason=#{reason},completed_at=#{completed},worker_id=NULL,worker_not_after=NULL WHERE id=#{id}::uuid AND worker_id=#{worker}::uuid")
     int finish(String id, String worker, String state, String reason, Instant completed);
-    @Update("UPDATE copilot_task SET state=#{state},reason=#{reason},worker_id=NULL,worker_not_after=NULL WHERE id=#{id}::uuid AND worker_id=#{worker}::uuid AND NOT stop_requested")
+    @Update("UPDATE copilot_task SET state=#{state},reason=#{reason},runnable_sequence=CASE WHEN #{state}='QUEUED' THEN " + NEXT_SEQUENCE + " ELSE runnable_sequence END,worker_id=NULL,worker_not_after=NULL WHERE id=#{id}::uuid AND worker_id=#{worker}::uuid AND NOT stop_requested")
     int park(String id, String worker, String state, String reason);
     @Update("UPDATE copilot_task SET state=#{state},reason=#{reason} WHERE id=#{id}::uuid AND worker_id IS NULL AND state IN ('WAITING_APPROVAL','WAITING_WRITE') AND NOT stop_requested")
     int waitFor(String id, String state, String reason);
-    @Update("UPDATE copilot_task SET state='QUEUED',reason=NULL WHERE id=#{id}::uuid AND worker_id IS NULL AND state IN ('WAITING_APPROVAL','WAITING_WRITE','WAITING_TEST','WAITING_COMMAND','WAITING_CHILD') AND NOT stop_requested")
+    @Update("UPDATE copilot_task SET state='QUEUED',reason=NULL,runnable_sequence=" + NEXT_SEQUENCE + " WHERE id=#{id}::uuid AND worker_id IS NULL AND state IN ('WAITING_APPROVAL','WAITING_WRITE','WAITING_TEST','WAITING_COMMAND','WAITING_CHILD') AND NOT stop_requested")
     int wake(String id);
     @Update("UPDATE copilot_task SET state='STOPPING',stop_requested=true,reason=#{reason} WHERE id=#{id}::uuid AND worker_id IS NULL AND state IN ('QUEUED','PAUSED','WAITING_APPROVAL','WAITING_WRITE','WAITING_TEST','WAITING_COMMAND','WAITING_CHILD')")
     void haltIdle(String id, String reason);
@@ -104,7 +109,7 @@ public interface CopilotTaskRepository extends CopilotFamilyBudget {
     int expireIdle(String id, String reason, Instant now);
     @Update("UPDATE copilot_task SET session_hash=#{session} WHERE id=#{id}::uuid AND state='WAITING_APPROVAL' AND worker_id IS NULL AND NOT stop_requested")
     int reauthorizeWaiting(String id, String session);
-    @Update("UPDATE copilot_task SET state='QUEUED',reason=NULL,session_hash=#{session},worker_id=NULL,worker_not_after=NULL WHERE id=#{id}::uuid AND state='PAUSED' AND NOT stop_requested")
+    @Update("UPDATE copilot_task SET state='QUEUED',reason=NULL,runnable_sequence=" + NEXT_SEQUENCE + ",session_hash=#{session},worker_id=NULL,worker_not_after=NULL WHERE id=#{id}::uuid AND state='PAUSED' AND NOT stop_requested")
     int resume(String id, String session);
     @Select("SELECT id::text FROM copilot_task WHERE state IN ('RUNNING','STOPPING') AND worker_not_after<=#{now} ORDER BY worker_not_after,id LIMIT 100")
     List<String> expired(Instant now);

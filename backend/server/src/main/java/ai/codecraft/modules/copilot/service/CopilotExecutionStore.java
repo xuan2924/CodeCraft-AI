@@ -458,6 +458,17 @@ public class CopilotExecutionStore {
     }
 
     @Transactional
+    public boolean yieldAfterBatch(String id, String worker, String turnId) {
+        var task = owned(id, worker);
+        if (task == null || task.stopRequested()) return false;
+        var turn = tasks.latestTurn(id);
+        if (turn == null || !turn.id().equals(turnId) || !"SUCCEEDED".equals(turn.state()) || !tasks.otherFamilyQueued(id)) return false;
+        if (tasks.park(id, worker, "QUEUED", null) != 1) return false;
+        signals.changed(id);
+        return true;
+    }
+
+    @Transactional
     public boolean madeProgress(String id, String worker, String turnId) {
         if (owned(id, worker) == null) return false;
         if (steers.unstaged(id)) { tasks.resetProgress(id); return true; }

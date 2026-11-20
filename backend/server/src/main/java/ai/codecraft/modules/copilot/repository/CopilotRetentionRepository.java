@@ -16,6 +16,8 @@ public interface CopilotRetentionRepository {
     @Select("""
         SELECT coalesce(sum(bytes),0)::bigint FROM (
           SELECT sum(pg_column_size(t)) AS bytes FROM copilot_task t WHERE exercise_id=#{exercise}::uuid
+          UNION ALL SELECT sum(pg_column_size(b)) FROM copilot_family_budget b WHERE b.exercise_id=#{exercise}::uuid
+          UNION ALL SELECT sum(pg_column_size(c)) FROM copilot_budget_charge c JOIN copilot_family_budget b USING(root_task_id) WHERE b.exercise_id=#{exercise}::uuid
           UNION ALL SELECT sum(pg_column_size(t)) FROM copilot_conversation t WHERE exercise_id=#{exercise}::uuid
           UNION ALL SELECT sum(pg_column_size(t)) FROM copilot_fork_message t WHERE exercise_id=#{exercise}::uuid
           UNION ALL SELECT sum(pg_column_size(t)) FROM copilot_btw t WHERE exercise_id=#{exercise}::uuid
@@ -84,6 +86,10 @@ public interface CopilotRetentionRepository {
     void deleteForkMessages(String exercise);
     @Delete("DELETE FROM copilot_conversation WHERE exercise_id=#{exercise}::uuid")
     void deleteConversations(String exercise);
+    @Delete("DELETE FROM copilot_budget_charge c USING copilot_family_budget b WHERE c.root_task_id=b.root_task_id AND b.exercise_id=#{exercise}::uuid")
+    void deleteBudgetCharges(String exercise);
+    @Delete("DELETE FROM copilot_family_budget WHERE exercise_id=#{exercise}::uuid")
+    void deleteFamilyBudgets(String exercise);
     @Delete("DELETE FROM copilot_task WHERE exercise_id=#{exercise}::uuid")
     void deleteTasks(String exercise);
 }

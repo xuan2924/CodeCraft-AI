@@ -1822,26 +1822,33 @@ class CopilotPersistenceIT {
         return workspace.applies.get();
     }
 
+    @Test void defaultCoordinatorCompletesThreeExploreChildrenOnOneFamilyBudget() throws Exception {
+        assertThat(evalExplore()).containsEntry("children", 3L);
+    }
+
     Map<String, Long> evalExplore() throws Exception {
         var parent = beginExplorations(3);
         var bindings = sql.getMapper(CopilotDelegationRepository.class).pendingAll(parent.id());
         assertThat(bindings).hasSize(3);
         var original = files.read(SESSION, exercise, "src/Main.java");
         when(files.read(SESSION, exercise, "src/Main.java")).thenReturn(observedFile(original.workspaceInstanceId(), "1", "src/Main.java", "// private evidence line\n".repeat(100)));
-        var barrier = new java.util.concurrent.CyclicBarrier(3);
         var nextLine = new AtomicInteger();
         doAnswer(call -> {
             ChatRequest request = call.getArgument(1);
             boolean done = request.messages().stream().anyMatch(ToolExecutionResultMessage.class::isInstance);
-            if (!done) barrier.await(20, java.util.concurrent.TimeUnit.SECONDS);
             var read = ToolExecutionRequest.builder().name("read").id("child-read")
                 .arguments("{\"path\":\"src/Main.java\",\"start_line\":" + (done ? 1 : nextLine.incrementAndGet()) + "}").build();
             return new ModelCallResultDTO(ChatResponse.builder().aiMessage(done ? AiMessage.from("Finding") : AiMessage.from(read)).build(), 100);
         }).when(driver).call(any(), any(), any(), anyInt(), any());
-        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
-            var workers = bindings.stream().map(binding -> pool.submit(() -> runner.run(binding.childTaskId(), UUID.randomUUID().toString()))).toList();
-            for (var worker : workers) worker.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(repository.queued()).hasSize(1);
+        try (var coordinator = new CopilotCoordinator(repository, execution, runner, limits, clock, proposals, testTools, automatic,
+            sql.getMapper(CopilotCompactionRepository.class), summaryExecution, summaryRunner, commandTools, mock(CopilotFollowupService.class), delegations, mock(CopilotActivitySignals.class))) {
+            await().atMost(Duration.ofSeconds(20)).until(() -> {
+                coordinator.dispatch();
+                return bindings.stream().allMatch(binding -> "SUCCEEDED".equals(repository.find(binding.childTaskId()).state()));
+            });
         }
+        assertFamily(parent.id(), 5, 0, 7, 0);
         delegations.recover(parent.id());
         var bytes = new AtomicInteger();
         doAnswer(call -> {
@@ -1854,6 +1861,30 @@ class CopilotPersistenceIT {
         runner.run(parent.id(), UUID.randomUUID().toString());
         assertThat(repository.find(parent.id()).state()).isEqualTo("SUCCEEDED");
         return Map.of("children", evalTotals().exploreChildren(), "parentRequestBytes", (long) bytes.get());
+    }
+
+    @Test void thirdFamilyRunsBeforeLongFamilyGetsAnotherTurn() throws Exception {
+        beginExplorations(1);
+        String first = repository.queued().getFirst();
+        String worker = UUID.randomUUID().toString();
+        assertThat(execution.claim(first, worker)).isNotNull();
+        var side = btw.start(SESSION, exercise, exercise, CONTROL, "fair-side", new CopilotBtwRequest("Other long family", true));
+        assertThat(execution.claim(side.id(), UUID.randomUUID().toString())).isNotNull();
+        // Queue-only fixture for another exercise (no model or workspace calls are needed to check scheduling).
+        String shortId = UUID.randomUUID().toString();
+        repository.insert(new CopilotTaskEntity(shortId, UUID.randomUUID().toString(), repository.find(first).userId(), SESSION,
+            "short", "fixture", "QUEUED", null, false, null, null, clock.instant(), null, UUID.randomUUID().toString(), "MAIN"));
+        var dispatch = execution.beginModel(first, worker, contexts.beforeModel(first, worker), measurement);
+        assertThat(execution.yieldAfterBatch(first, worker, dispatch.turn().id())).isFalse();
+        var request = ToolExecutionRequest.builder().id("read").name("read").arguments("{\"path\":\"src/Main.java\"}").build();
+        execution.completeModel(first, worker, dispatch.turn().id(), ChatMessageSerializer.messageToJson(AiMessage.from(request)), true, null);
+        assertThat(execution.yieldAfterBatch(first, worker, dispatch.turn().id())).isFalse();
+        var tool = execution.beginTool(first, worker, dispatch.turn().id(), request, measurement);
+        execution.completeTool(first, worker, tool, new ai.codecraft.modules.copilot.model.dto.ToolOutcome.Completed(ai.codecraft.modules.copilot.model.dto.ToolOutcome.Code.OK, "{}"), true);
+        assertThat(execution.yieldAfterBatch(first, worker, dispatch.turn().id())).isTrue();
+        assertThat(repository.find(first).workerId()).isNull();
+        assertThat(repository.queued()).containsExactly(shortId, first);
+        assertThat(execution.claim(repository.queued().getFirst(), UUID.randomUUID().toString()).id()).isEqualTo(shortId);
     }
 
     private CopilotTaskResponse beginExplorations(int count) throws Exception {
@@ -1972,6 +2003,8 @@ class CopilotPersistenceIT {
         clock.now = clock.instant().plusSeconds(1801); execution.recover(parent.id());
         assertThat(data.quiescent(exercise)).isTrue();
         new TransactionTemplate(transactions).executeWithoutResult(status -> data.erase(exercise));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM copilot_budget_charge WHERE root_task_id=?::uuid", Integer.class, parent.id())).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM copilot_family_budget WHERE root_task_id=?::uuid", Integer.class, parent.id())).isZero();
         assertThat(sql.getMapper(CopilotDelegationRepository.class).count(parent.id())).isZero();
         assertThat(repository.find(child.id())).isNull();
     }
