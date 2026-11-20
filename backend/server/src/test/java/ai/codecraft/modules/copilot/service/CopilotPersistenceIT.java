@@ -2809,11 +2809,17 @@ class CopilotPersistenceIT {
         String worker = UUID.randomUUID().toString();
         assertThat(execution.claim(task.id(), worker)).isNotNull();
         assertThat(execution.beginModel(task.id(), worker, contexts.beforeModel(task.id(), worker), measurement)).isNotNull();
+        String dispatchedTurn = repository.latestTurn(task.id()).id();
         steers.accept(SESSION, task.id(), CONTROL, "late-direction", new CopilotSteerRequest("Different direction"));
         clock.now = clock.now.plusSeconds(130);
         execution.recover(task.id());
         assertThat(tasks.find(SESSION, task.id()).state()).isEqualTo("INTERRUPTED");
         assertThat(tasks.find(SESSION, task.id()).reason()).isEqualTo("MODEL_RESULT_UNKNOWN");
+        assertThat(execution.completeModel(task.id(), worker, dispatchedTurn, "late", false, null)).isFalse();
+        assertThat(execution.completeTool(task.id(), worker, null, null, true)).isFalse();
+        assertFamily(task.id(), 11, 0, 0, 1);
+        runner.run(task.id(), UUID.randomUUID().toString());
+        verify(driver, never()).call(any(), any(), any(), anyInt(), any());
         assertThat(steers.list(SESSION, task.id(), 0).items().getFirst().reason()).isEqualTo("MODEL_RESULT_UNKNOWN");
         assertThat(data.quiescent(exercise)).isTrue();
     }

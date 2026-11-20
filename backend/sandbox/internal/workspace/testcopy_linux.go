@@ -105,7 +105,7 @@ func (s *Service) prepareTestCopyLocked(ctx context.Context, request *rpc.Prepar
 	receipt := &rpc.TestCopyReceipt{WorkspaceInstanceId: request.WorkspaceInstanceId, ExecutionInstanceId: request.ExecutionInstanceId,
 		Revision: current.Snapshot.Revision, Problem: proto.Clone(current.Snapshot.Problem).(*rpc.ProblemIdentity),
 		RelativePath: request.WorkspaceInstanceId + "/copy-" + request.ExecutionInstanceId + "/tree"}
-	if err = publishTestCopy(ctx, fd, &testCopyRecord{Receipt: receipt, Hashes: current.Hashes}, files); err != nil {
+	if err = publishTestCopy(ctx, fd, &testCopyRecord{Receipt: receipt, Hashes: current.Hashes}, files, writePath); err != nil {
 		return nil, storageError(err)
 	}
 	return receipt, nil
@@ -207,7 +207,7 @@ func hasTestCopies(parent int) (bool, error) {
 	}
 }
 
-func publishTestCopy(ctx context.Context, parent int, record *testCopyRecord, files map[string]string) (result error) {
+func publishTestCopy(ctx context.Context, parent int, record *testCopyRecord, files map[string]string, write func(int, string, []byte) error) (result error) {
 	owned, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", parent))
 	if err != nil {
 		return err
@@ -227,7 +227,7 @@ func publishTestCopy(ctx context.Context, parent int, record *testCopyRecord, fi
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if err = writePath(fd, "tree/"+path, []byte(content)); err != nil {
+		if err = write(fd, "tree/"+path, []byte(content)); err != nil {
 			return err
 		}
 	}
@@ -238,7 +238,7 @@ func publishTestCopy(ctx context.Context, parent int, record *testCopyRecord, fi
 	if len(data) > fileLimit {
 		return fmt.Errorf("copy receipt too large")
 	}
-	if err = writePath(fd, "receipt.json", data); err != nil {
+	if err = write(fd, "receipt.json", data); err != nil {
 		return err
 	}
 	if err = syscall.Fsync(fd); err != nil {

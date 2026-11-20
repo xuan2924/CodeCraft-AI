@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,27 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// Isolates manifest encoding from fsync, blob writes and directory enumeration.
+func BenchmarkManifestReceiptHistory(b *testing.B) {
+	for _, n := range []int{1, 100, 5000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			r := record{Snapshot: &rpc.WorkspaceSnapshot{Prepared: true}, Mutations: map[string]*rpc.MutationReceipt{}}
+			for i := 0; i < n; i++ {
+				id := fmt.Sprintf("20000000-0000-0000-0000-%012d", i)
+				r.Mutations[id] = &rpc.MutationReceipt{RequestId: id, Fingerprint: sum(nil)}
+			}
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				data, err := json.Marshal(r)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.ReportMetric(float64(len(data)), "encoded-B")
+			}
+		})
+	}
+}
 
 func TestManifestCapacityIndependentOfSourceLimit(t *testing.T) {
 	dir, err := os.Open(t.TempDir())

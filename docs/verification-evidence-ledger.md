@@ -4,6 +4,28 @@
 
 ---
 
+## CTO 收口：提交切点与轻量实测
+
+基线 `c090b00` + 票 08 测试变更。M1 在 `0c36717`、M2 在 `c090b00` 的 Windows quick（180 秒上限）分别用时 70.61、62.92 秒。下表是**切点与证据对应关系**，不是生产故障率统计。
+
+| 切点 | 自动化用例 / 本轮边界 |
+|---|---|
+| ① PG 意图提交与暂缓 | `OutboxPersistenceIT` 有事务回滚/提交夹具；本轮 `OutboxTest` 与 `SystemTaskAdmissionTest` 实跑七次暂缓及到期本地终止。未重跑 JVM 硬崩溃。 |
+| ② CAS 发布与丢回执 | WSL `TestMutationProcessFailureRecovery`、`TestMutationReceiptSurvivesLostResponseAndRestart`，检查重启后的内容与回执。 |
+| ③ 关门与迟到写 | WSL `TestClosedGateFencesDelayedMutationAndStaleOpen`，拒绝旧 epoch 写入。 |
+| ④ Create 未知 | WSL `TestLostCreateSurvivesAbsenceAndRestartUntilOwnedLateContainerRemoved`，Engine 替身：重复 NotFound 后仍占一槽，移除迟到容器后才释放。 |
+| ⑤ Start 未知 | `TestRestrictedExecutionFencesDelayedStartAfterLostResponse` 已有丢 Start 回应再按 ID 执行 fence 的用例；本轮两个真实 Docker 子用例均 SKIP，不算作实跑。 |
+| ⑥ 退出后清理失败 | WSL `TestRegistryRecoveryRetriesCopyCleanupWithoutChangingTerminalOutcome`，副本清理失败保留原终态，重启后重试。 |
+| ⑦ 模型派发后崩溃 | PG17 `expiredDispatchedRequestIsInterruptedWithoutAnotherPaidCall`，推进租约时钟；1 笔未知占用，恢复无额外 provider 调用。 |
+| ⑧ 过期 worker 回写 | 同一 PG 用例：原 worker 的 `completeModel` 和 `completeTool` 都返回 false，不冲销未知额度。 |
+| ⑨ stop 与自然终态 | WSL `TestRegistryRecoveryPreservesEarlierTerminalOrTimeoutWhenStopped` 检查已有终态/停止意图的优先级。真实容器 `TestGRPCStopOrdersWithCompletionAndFencesLateStart` 本轮子用例跳过。 |
+| ⑩ 副本 ENOSPC | WSL `TestCopyReceiptENOSPCLeavesNoPublishedOrStagedInput`：真实临时目录，文件写入后向副本回执写入注入 ENOSPC；不发布副本、无暂存残留、原有 manifest 字节未变。非实际满盘压测。 |
+
+- Windows 交叉编译后 WSL Ubuntu 实跑：`internal/execution` 顶层 46 PASS / 18 SKIP，`internal/workspace` 73 PASS / 1 SKIP；顶层 PASS 不代表没有跳过子用例。Windows Java 定向 15/15，其中 1 项使用临时 PostgreSQL 17。
+- `ControlPlaneAcceptanceTest`：预热后的 end 服务受理 <200 ms，Go 替身如被调用会阻塞 3 秒，实测 0 次调用；stop 服务受理 <200 ms，仅写意图/唤醒，无 Go 依赖。两者均非 HTTP 全链路百分位。`SystemTaskAdmissionTest` 单次健康首派对 `inventoryFor` 调用 0 次。
+- PG17 新迁移空库，仅预置 1 行配额；同一事务 `EXPLAIN (ANALYZE, BUFFERS)`：配额行 `LockRows`，3 shared hits，执行 0.015 ms；`databaseBytes` 的 `Append` 17 行，34 shared hits，执行 0.814 ms（规划 3.661 ms）。分支是聚合结果，不是仅访问 17 条业务记录；无竞争，不代表大演练锁等待时间。
+- `BenchmarkManifestReceiptHistory`，WSL amd64，固定 10 次/规模，仅测 JSON 编码：1 / 100 / 5000 条回执分别为 232 / 17,458 / 870,058 B，2.76 / 89.1 / 3,046 µs/op。不含目录枚举或 fsync；回执历史变长，manifest 编码成本随之增长。
+
 ## 层级说明
 
 | 证据层级 | 真实组件 | 替身 / 不覆盖范围 | 核心命令 |
