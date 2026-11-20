@@ -63,6 +63,36 @@ class CopilotContextPlannerTest {
         return java.util.Map.of("beforeBytes", before, "afterBytes", after, "savedBytes", before - after);
     }
 
+    @Test void pairedMicroAblationChangesOnlyLongHistory() { pairedMicro(); }
+
+    Map<String, Object> pairedMicro() {
+        // With at most four units in the trace, retaining eight disables only old-unit folding.
+        var off = new CopilotContextPlanner(new CopilotRequestFactory(), new CopilotContextProperties(80, 8, 8192, 4096, 8192, 512, 2048),
+            new ObjectMapper(), new CopilotProperties(2, 262144, 1048576, 16, 3, Duration.ofSeconds(130)));
+        var result = new java.util.LinkedHashMap<String,Object>();
+        for (int steps : List.of(1, 4)) {
+            var rows = new ArrayList<CopilotMessageEntity>(); rows.add(row(1, UserMessage.from("Inspect saved source")));
+            long onBytes = 0, offBytes = 0, onTokens = 0, offTokens = 0;
+            for (int i = 0; i <= steps; i++) {
+                var onPlan = planner.plan(target(100000, ModelThinkingMode.OFF), input(rows, false));
+                var offPlan = off.plan(target(100000, ModelThinkingMode.OFF), input(rows, false));
+                assertThat(onPlan.automaticNeeded() || offPlan.automaticNeeded()).isFalse();
+                onBytes += onPlan.projection().encodedBytes(); offBytes += offPlan.projection().encodedBytes();
+                onTokens += onPlan.projection().estimatedTokens(); offTokens += offPlan.projection().estimatedTokens();
+                if (i < steps) {
+                    var read = ToolExecutionRequest.builder().name(i % 2 == 0 ? "read" : "grep").id("read-" + i).arguments("{}").build();
+                    rows.add(row(rows.size()+1, AiMessage.from(read)));
+                    rows.add(row(rows.size()+1, ToolExecutionResultMessage.from(read, "same immutable evidence".repeat(90))));
+                }
+            }
+            if (steps == 1) { assertThat(onBytes).isEqualTo(offBytes); assertThat(onTokens).isEqualTo(offTokens); }
+            else { assertThat(onBytes).isLessThan(offBytes); assertThat(onTokens).isLessThan(offTokens); }
+            result.put(steps == 1 ? "short" : "long", Map.of("requests", steps+1, "onRequestBytes", onBytes, "offRequestBytes", offBytes,
+                "onEstimatedInputTokens", onTokens, "offEstimatedInputTokens", offTokens));
+        }
+        return result;
+    }
+
     @Test void microCompactionPreservesLongProviderCallIdsEvenWhenThePointerExceeds512Bytes() {
         var longCall = ToolExecutionRequest.builder().id("x".repeat(256)).name("read_source").arguments("{}").build();
         var rows = List.of(row(1, AiMessage.from(List.of(longCall))), row(2, ToolExecutionResultMessage.from(longCall, "large source".repeat(300))),

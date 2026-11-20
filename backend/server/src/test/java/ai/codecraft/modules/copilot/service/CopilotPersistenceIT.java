@@ -1758,6 +1758,40 @@ class CopilotPersistenceIT {
         return sql.getMapper(ai.codecraft.modules.copilot.repository.CopilotTelemetryRepository.class).exercise(exercise);
     }
 
+    /** Each measured scenario starts with a fresh driver and a single persisted family. Count only the final
+     * five-argument scripted adapter call, not the streaming overloads that delegate to it. */
+    Map<String, Object> familyEval(Map<String, Long> sample) {
+        var budget = jdbc.queryForMap("SELECT * FROM copilot_family_budget WHERE exercise_id=?::uuid", exercise);
+        String root = budget.get("root_task_id").toString();
+        var charges = jdbc.queryForMap("""
+            SELECT count(*) calls,count(*) FILTER(WHERE c.state='RESERVED') reserved,
+              count(*) FILTER(WHERE c.state='SETTLED') settled,count(*) FILTER(WHERE c.state='UNKNOWN_OCCUPIED') unknown,
+              coalesce(sum(octet_length(coalesce(m.payload,s.response_payload,''))),0) response_bytes,
+              count(*) FILTER(WHERE coalesce(t.usage_incomplete,s.usage_incomplete,true)) missing_usage
+            FROM copilot_budget_charge c LEFT JOIN copilot_turn t ON t.id=c.charge_id AND c.kind='TURN'
+            LEFT JOIN copilot_message m ON m.id=t.assistant_message_id
+            LEFT JOIN copilot_compaction_call s ON s.id=c.charge_id AND c.kind='COMPACTION' WHERE c.root_task_id=?::uuid
+            """, root);
+        var requests = org.mockito.Mockito.mockingDetails(driver).getInvocations().stream()
+            .filter(i -> i.getMethod().getName().equals("call") && i.getArguments().length == 5 && i.getArgument(1) instanceof ChatRequest)
+            .map(i -> i.<ChatRequest>getArgument(1)).toList();
+        assertThat(requests.size()).isEqualTo(((Number) charges.get("calls")).intValue());
+        int max = (int) budget.get("max_model_calls");
+        int reserved = ((Number) charges.get("reserved")).intValue(), settled = ((Number) charges.get("settled")).intValue(), unknown = ((Number) charges.get("unknown")).intValue();
+        int available = max - (int) budget.get("reserved_model_calls") - (int) budget.get("settled_model_calls") - (int) budget.get("unknown_model_calls");
+        assertFamily(root, available, reserved, settled, unknown);
+        var factory = new CopilotRequestFactory();
+        long responseBytes = ((Number) charges.get("response_bytes")).longValue();
+        var result = new java.util.LinkedHashMap<String,Object>(sample);
+        result.put("familyModelCalls", requests.size()); result.put("familyToolSteps", budget.get("used_tool_steps"));
+        result.put("familyTotalRequestBytes", requests.stream().mapToLong(factory::encodedBytes).sum());
+        result.put("familyTotalResponseBytes", responseBytes);
+        result.put("familyEstimatedTokens", requests.stream().mapToLong(factory::estimate).sum() + (responseBytes + 2) / 3);
+        result.put("unknownUsageCalls", charges.get("missing_usage")); result.put("budgetConserved", true);
+        result.put("completedWithinBudget", "SUCCEEDED".equals(repository.find(root).state()));
+        return result;
+    }
+
     Map<String, Long> evalReads(boolean batch, int count) throws Exception {
         var task = startTask(SESSION, exercise, CONTROL, "eval", "Parent research goal", true, measurement);
         var active = new AtomicInteger();
@@ -1784,7 +1818,7 @@ class CopilotPersistenceIT {
             return new ModelCallResultDTO(ChatResponse.builder().aiMessage(reads.isEmpty() ? AiMessage.from("Findings") : AiMessage.from(reads)).build(), 100);
         }).when(driver).call(any(), any(), any(), anyInt(), any());
         long start = System.nanoTime();
-        runner.run(task.id(), UUID.randomUUID().toString());
+        evalDispatchUntil(task.id(), "SUCCEEDED");
         long ms = (System.nanoTime() - start) / 1000000;
         assertThat(repository.find(task.id()).state()).as("reason: %s", repository.find(task.id()).reason()).isEqualTo("SUCCEEDED");
         assertThat(peak.get()).isEqualTo(batch ? count : 1);
@@ -1793,6 +1827,14 @@ class CopilotPersistenceIT {
         assertThat(totals.readWindows()).isEqualTo(batch ? 1 : count);
         assertThat(totals.chatCacheReadTokens()).isNull();
         return Map.of("wallMs", ms, "peakReads", (long) peak.get(), "readWindows", totals.readWindows(), "rounds", totals.rounds(), "parentRequestBytes", (long) finalBytes.get());
+    }
+
+    private void evalDispatchUntil(String id, String state) {
+        try (var coordinator = new CopilotCoordinator(repository, execution, runner, limits, clock, proposals, testTools, automatic,
+            sql.getMapper(CopilotCompactionRepository.class), summaryExecution, summaryRunner, commandTools, mock(CopilotFollowupService.class), delegations, mock(CopilotActivitySignals.class))) {
+            coordinator.dispatch();
+            await().atMost(Duration.ofSeconds(20)).until(() -> state.equals(repository.find(id).state()));
+        }
     }
 
     int evalAskRetry() throws Exception {
@@ -1827,7 +1869,7 @@ class CopilotPersistenceIT {
     }
 
     Map<String, Long> evalExplore() throws Exception {
-        var parent = beginExplorations(3);
+        var parent = beginExplorations(3, true);
         var bindings = sql.getMapper(CopilotDelegationRepository.class).pendingAll(parent.id());
         assertThat(bindings).hasSize(3);
         var original = files.read(SESSION, exercise, "src/Main.java");
@@ -1858,7 +1900,7 @@ class CopilotPersistenceIT {
             bytes.set(history.getBytes(StandardCharsets.UTF_8).length);
             return new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from("Findings")).build(), 100);
         }).when(driver).call(any(), any(), any(), anyInt(), any());
-        runner.run(parent.id(), UUID.randomUUID().toString());
+        evalDispatchUntil(parent.id(), "SUCCEEDED");
         assertThat(repository.find(parent.id()).state()).isEqualTo("SUCCEEDED");
         return Map.of("children", evalTotals().exploreChildren(), "parentRequestBytes", (long) bytes.get());
     }
@@ -1887,13 +1929,16 @@ class CopilotPersistenceIT {
         assertThat(execution.claim(repository.queued().getFirst(), UUID.randomUUID().toString()).id()).isEqualTo(shortId);
     }
 
-    private CopilotTaskResponse beginExplorations(int count) throws Exception {
+    private CopilotTaskResponse beginExplorations(int count) throws Exception { return beginExplorations(count, false); }
+
+    private CopilotTaskResponse beginExplorations(int count, boolean scheduled) throws Exception {
         var parent = startTask(SESSION, exercise, CONTROL, "explore-parent", "Parent research goal", true, measurement);
         var requests = new ArrayList<ToolExecutionRequest>();
         for (int index = 0; index < count; index++) requests.add(ToolExecutionRequest.builder().id("explore-" + index).name("delegate_task")
             .arguments("{\"mode\":\"EXPLORE\",\"goal\":\"Explore area " + index + "\",\"context\":\"Selected pointer\"}").build());
         when(driver.call(any(), any(), any(), anyInt(), any())).thenReturn(new ModelCallResultDTO(ChatResponse.builder().aiMessage(AiMessage.from(requests)).build(), 100));
-        runner.run(parent.id(), UUID.randomUUID().toString());
+        if (scheduled) evalDispatchUntil(parent.id(), "WAITING_CHILD");
+        else runner.run(parent.id(), UUID.randomUUID().toString());
         return parent;
     }
 
