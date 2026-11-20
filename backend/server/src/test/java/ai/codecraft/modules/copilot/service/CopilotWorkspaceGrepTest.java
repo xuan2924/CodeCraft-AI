@@ -25,7 +25,7 @@ import org.mockito.ArgumentCaptor;
 class CopilotWorkspaceGrepTest {
     private final ExerciseTransactionService store = mock(ExerciseTransactionService.class);
     private final SandboxWorkspaceGateway sandbox = mock(SandboxWorkspaceGateway.class);
-    private final ExerciseService service = new ExerciseService(store, sandbox, new ObjectMapper(), null, null, null, null, null, null, null, null);
+    private final ExerciseService service = new ExerciseService(store, sandbox, new ObjectMapper(), null, null, null, null, null, null, null);
 
     private ExerciseEntity exercise(long revision) {
         var exercise = mock(ExerciseEntity.class);

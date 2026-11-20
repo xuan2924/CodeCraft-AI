@@ -11,11 +11,12 @@ public class TestTaskService {
     private final TestTaskStore store;
     private final WorkspaceWriteTransactionService writes;
     private final WorkspaceWriteCoordinator fences;
-    private final TestTaskCoordinator coordinator;
     private final StorageCapacityService capacity;
+    private final ai.codecraft.infrastructure.tasks.TaskWakeupPublisher wakeups;
 
-    public TestTaskService(TestTaskStore store, WorkspaceWriteTransactionService writes, WorkspaceWriteCoordinator fences, TestTaskCoordinator coordinator, StorageCapacityService capacity) {
-        this.store = store; this.writes = writes; this.fences = fences; this.coordinator = coordinator; this.capacity = capacity;
+    public TestTaskService(TestTaskStore store, WorkspaceWriteTransactionService writes, WorkspaceWriteCoordinator fences, StorageCapacityService capacity, ai.codecraft.infrastructure.tasks.TaskWakeupPublisher wakeups) {
+        this.wakeups = wakeups;
+        this.store = store; this.writes = writes; this.fences = fences; this.capacity = capacity;
     }
 
     public TestTaskResponse start(String session, String exercise, String key, String credential, StartTestRequest input) {
@@ -30,12 +31,12 @@ public class TestTaskService {
     }
 
     public TestTaskResponse stop(String session, String exercise, String task, String key, String credential) {
-        coordinator.tryStop(store.acceptStop(session, exercise, task, key, credential));
+        if (store.acceptStop(session, exercise, task, key, credential) != null) wakeups.afterCommit(ai.codecraft.infrastructure.tasks.TaskWakeup.Lane.TEST_STOP);
         return store.query(session, exercise, task);
     }
 
     public TestTaskResponse recoveryStop(String session, String exercise, String task, String key) {
-        coordinator.tryStop(store.acceptRecoveryStop(session, exercise, task, key));
+        if (store.acceptRecoveryStop(session, exercise, task, key) != null) wakeups.afterCommit(ai.codecraft.infrastructure.tasks.TaskWakeup.Lane.TEST_STOP);
         return store.query(session, exercise, task);
     }
 

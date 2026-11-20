@@ -76,6 +76,7 @@ it('retains the original mutation key after a lost response and aborts requests 
       bodies.push(String(options?.body));
       mutationSignal = options?.signal;
       if (keys.length === 1) throw new TypeError('lost response');
+      if (keys.length === 2) return rejected(429);
       return ok({ exerciseId: 'e1', state: 'PENDING' });
     }
     throw new Error('Unexpected request');
@@ -89,9 +90,11 @@ it('retains the original mutation key after a lost response and aborts requests 
   expect(retry).toBeDefined();
   await retry?.trigger('click');
   await flushPromises();
-  expect(keys).toHaveLength(2);
-  expect(keys[0]).toBe(keys[1]);
-  expect(bodies[0]).toBe(bodies[1]);
+  await view.findAll('button').find((button) => button.text() === '核对并重试原操作')!.trigger('click');
+  await flushPromises();
+  expect(keys).toHaveLength(3);
+  expect(new Set(keys).size).toBe(1);
+  expect(new Set(bodies).size).toBe(1);
   view.unmount();
   page = undefined;
   expect(mutationSignal?.aborted).toBe(true);

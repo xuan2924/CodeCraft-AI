@@ -116,6 +116,27 @@ class LlmProxyTest {
         assertThat(receipt.getValue().factsPayload()).contains("\"inputTokens\":15", "\"outputTokens\":4", "\"cacheReadTokens\":2");
         assertThat(receipt.getValue().amount()).isNull();
     }
+    @Test void rejectsThirdStreamWhileTwoHoldExercisePermitsAndReleasesAfterFailure() throws Exception {
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        when(authority.resolve(any())).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("streams were not released");
+            throw new IllegalStateException("upstream unavailable");
+        });
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            Runnable slow = () -> assertThatThrownBy(() -> service.forward(token, "/fixture", new byte[0], null, mock(LlmProxyService.Output.class)))
+                .hasMessage("upstream unavailable");
+            var a = pool.submit(slow); var b = pool.submit(slow);
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                var response = mock(LlmProxyService.Output.class);
+                service.forward(token, "/fixture", new byte[0], null, response);
+                verify(response).setStatus(429);
+            } finally { release.countDown(); }
+            a.get(); b.get(); slow.run();
+        }
+    }
     @Test void eofAfterUsageDoesNotCompleteOrPriceTheCall() throws Exception {
         upstream.createContext("/", exchange -> {
             exchange.getRequestBody().readAllBytes();

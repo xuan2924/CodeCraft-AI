@@ -37,13 +37,12 @@ public class ExerciseService {
     private final IdentityTransactionService identity;
     private final WorkspaceWriteTransactionService writes;
     private final FinalizationStore finals;
-    private final FinalizationCoordinator finalization;
     private final StorageCapacityService capacity;
     private final ExercisePauseStore pauses;
     private final Clock clock;
     private final WorkspaceImmutableCache cache;
 
-    public ExerciseService(ExerciseTransactionService store, SandboxWorkspaceGateway sandbox, @Qualifier("workspaceJson") ObjectMapper json, ProblemService problems, IdentityTransactionService identity, WorkspaceWriteTransactionService writes, FinalizationStore finals, FinalizationCoordinator finalization, StorageCapacityService capacity, ExercisePauseStore pauses, Clock clock) {
+    public ExerciseService(ExerciseTransactionService store, SandboxWorkspaceGateway sandbox, @Qualifier("workspaceJson") ObjectMapper json, ProblemService problems, IdentityTransactionService identity, WorkspaceWriteTransactionService writes, FinalizationStore finals, StorageCapacityService capacity, ExercisePauseStore pauses, Clock clock) {
         this.store = store;
         this.sandbox = sandbox;
         this.json = json;
@@ -51,7 +50,7 @@ public class ExerciseService {
         this.identity = identity;
         this.writes = writes;
         this.finals = finals;
-        this.finalization = finalization; this.capacity = capacity;
+        this.capacity = capacity;
         this.pauses = pauses; this.clock = clock;
         this.cache = new WorkspaceImmutableCache(clock == null ? Clock.systemUTC() : clock);
     }
@@ -85,13 +84,11 @@ public class ExerciseService {
 
     public ExerciseResponse end(String session, String id, String key, String credential) {
         finals.end(session, id, key, credential);
-        finalization.tryDrive(id);
         return describe(store.find(session, id));
     }
 
     public ExerciseResponse recoveryEnd(String session, String id, String key) {
         finals.recoveryEnd(session, id, key);
-        finalization.tryDrive(id);
         return describe(store.find(session, id));
     }
 

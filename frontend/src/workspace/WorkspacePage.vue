@@ -220,6 +220,7 @@ async function perform(action: api.Action) {
   const startedOwner = owner.value;
   pending.value = true;
   error.value = '';
+  const wasUnresolved = unresolved.value?.key === action.key;
   unresolved.value = action;
   try {
     await api.act(action, controller.signal, credential.value || undefined, startedOwner);
@@ -229,8 +230,11 @@ async function perform(action: api.Action) {
   } catch (failure) {
     if (disposed || generation !== startedGeneration) return;
     error.value = api.message(failure);
-    if (failure instanceof ApiError && [400, 401, 403, 404, 409, 429].includes(failure.status)) unresolved.value = null;
-    if (failure instanceof ApiError && failure.status === 401) client.setQueryData(['identity-session'], null);
+    if (!wasUnresolved && failure instanceof ApiError && [400, 401, 403, 404, 409, 429].includes(failure.status)) unresolved.value = null;
+    if (failure instanceof ApiError && failure.status === 401) {
+      if (wasUnresolved) void client.invalidateQueries({ queryKey: ['identity-session'] });
+      else client.setQueryData(['identity-session'], null);
+    }
   } finally { if (!disposed && generation === startedGeneration) pending.value = false; }
 }
 async function endExercise(choice: 'save' | 'discard' | 'retain') {

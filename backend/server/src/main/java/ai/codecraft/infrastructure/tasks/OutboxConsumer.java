@@ -14,6 +14,7 @@ public class OutboxConsumer {
         var event = store.begin(id, token);
         if (event == null) return;
         try { handler.handle(event); }
+        catch (OutboxDeferredException deferred) { store.defer(event, token, 5); return; }
         catch (RuntimeException failure) { store.failed(event, token); return; }
         store.complete(event, token);
     }

@@ -260,13 +260,27 @@ public class CommandTaskStore {
         return expected != null && expected.equals(commands.confirmed(exerciseId, id));
     }
 
+    @Transactional
+    public boolean expireUndispatched(CommandTaskEntity original) {
+        if (clock.instant().isBefore(original.notAfter())) return false;
+        var task = lock(original.id());
+        if (task.pruned() || task.quiescent()) return true;
+        if (task.dispatched() || clock.instant().isBefore(task.notAfter())) return false;
+        finishWithoutExecution(task, "INTERRUPTED", "AUTHORITY_EXPIRED_BEFORE_DISPATCH");
+        return true;
+    }
+
     /** Requires a durable exact-identity cancellation receipt, not a missing query result. */
     @Transactional
     public void cancelledBeforeRegistration(String id) {
         var task = lock(id);
         if (task.pruned() || task.quiescent()) return;
+        finishWithoutExecution(task, "STOPPED", "CANCELLED_BEFORE_START");
+    }
+
+    private void finishWithoutExecution(CommandTaskEntity task, String state, String reason) {
         var result = new CommandTaskResponse(task.id(), task.exerciseId(), task.executionInstanceId(), task.workspaceInstanceId(), Long.toString(task.revision()),
-            task.commandText(), task.workingDirectory(), "STOPPED", "CANCELLED_BEFORE_START", task.stopRequested(), true,
+            task.commandText(), task.workingDirectory(), state, reason, task.stopRequested(), true,
             "UNCHANGED", "", null, false, null, List.of(), "0", false, "SUCCEEDED", "SUCCEEDED",
             Long.toString(Math.addExact(task.stateVersion(), 1)), task.createdAt(), clock.instant());
         save(task, result);

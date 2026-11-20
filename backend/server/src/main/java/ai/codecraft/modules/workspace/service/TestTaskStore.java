@@ -324,6 +324,17 @@ public class TestTaskStore {
     }
 
     @Transactional
+    public boolean expireUndispatched(TestTaskEntity task) {
+        if (clock.instant().isBefore(task.notAfter())) return false;
+        writes.lock(task.exerciseId());
+        var current = tasks.lock(task.id());
+        if (current == null || current.quiescent()) return true;
+        if (current.dispatched() || clock.instant().isBefore(current.notAfter())) return false;
+        store(current, interrupted(current, "AUTHORITY_EXPIRED_BEFORE_DISPATCH"));
+        return true;
+    }
+
+    @Transactional
     public boolean claim(TestTaskEntity task, String hostEpoch) {
         WorkspaceControlEntity control = writes.lock(task.exerciseId());
         TestTaskEntity current = tasks.lock(task.id());

@@ -1,6 +1,9 @@
 package ai.codecraft.modules.workspace.service;
 
 import ai.codecraft.infrastructure.tasks.OutboxEvent;
+import ai.codecraft.infrastructure.tasks.OutboxDeferredException;
+import ai.codecraft.common.exception.BusinessException;
+import io.grpc.StatusRuntimeException;
 import ai.codecraft.infrastructure.tasks.OutboxHandler;
 import ai.codecraft.modules.workspace.repository.ExerciseReportRepository;
 import org.springframework.stereotype.Service;
@@ -18,24 +21,43 @@ public class WorkspaceOutboxHandler implements OutboxHandler {
         this.tests = tests; this.testWorker = testWorker; this.commands = commands; this.commandWorker = commandWorker;
         this.reports = reports; this.evaluator = evaluator;
     }
+    private boolean temporarilyUnavailable(RuntimeException failure) {
+        if (failure instanceof BusinessException rejected) return "WORKSPACE_UNAVAILABLE".equals(rejected.code());
+        return failure instanceof StatusRuntimeException rpc && switch (rpc.getStatus().getCode()) {
+            case UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED -> true;
+            default -> false;
+        };
+    }
     @Override public void handle(OutboxEvent event) {
         switch (event.kind()) {
             case "TEST" -> {
                 var task = tests.find(event.aggregateId());
                 if (task != null && !task.quiescent()) {
                     if (!task.exerciseId().equals(event.exerciseId())) throw new IllegalStateException("Outbox owner mismatch");
-                    testWorker.observe(task);
+                    try { testWorker.observe(task); }
+                    catch (RuntimeException failure) {
+                        var current = tests.find(task.id());
+                        if (current == null || current.dispatched() || !temporarilyUnavailable(failure)) throw failure;
+                        if (!tests.expireUndispatched(current)) throw new OutboxDeferredException("Test admission unavailable");
+                        return;
+                    }
                     var current = tests.find(task.id());
-                    if (current != null && !current.dispatched() && !current.quiescent()) throw new IllegalStateException("Test admission deferred");
+                    if (current != null && !current.dispatched() && !current.quiescent()) throw new OutboxDeferredException("Test admission deferred");
                 }
             }
             case "COMMAND" -> {
                 var task = commands.find(event.aggregateId());
                 if (task != null && !task.quiescent() && !task.pruned()) {
                     if (!task.exerciseId().equals(event.exerciseId())) throw new IllegalStateException("Outbox owner mismatch");
-                    commandWorker.observe(task);
+                    try { commandWorker.observe(task); }
+                    catch (RuntimeException failure) {
+                        var current = commands.find(task.id());
+                        if (current == null || current.dispatched() || !temporarilyUnavailable(failure)) throw failure;
+                        if (!commands.expireUndispatched(current)) throw new OutboxDeferredException("Command admission unavailable");
+                        return;
+                    }
                     var current = commands.find(task.id());
-                    if (current != null && !current.dispatched() && !current.quiescent()) throw new IllegalStateException("Command admission deferred");
+                    if (current != null && !current.dispatched() && !current.quiescent()) throw new OutboxDeferredException("Command admission deferred");
                 }
             }
             case "REPORT" -> {

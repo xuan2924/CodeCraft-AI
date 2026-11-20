@@ -27,6 +27,11 @@ public class OutboxStore {
         if (current == null || current.state().equals("DONE") || current.state().equals("DEAD")) return;
         if (repository.finish(event.id(), token, "DONE") == 1) repository.outcome(event.id(), "DONE", 0, 0);
     }
+    @Transactional public void defer(OutboxEvent event, String token, int delay) {
+        var current = repository.lock(event.id());
+        if (current == null || current.state().equals("DONE") || current.state().equals("DEAD")) return;
+        if (repository.release(event.id(), token, delay) == 1) repository.outcome(event.id(), "PENDING", 0, delay);
+    }
     @Transactional public void failed(OutboxEvent event, String token) {
         var current = repository.lock(event.id());
         if (current == null || current.state().equals("DONE") || current.state().equals("DEAD")) return;

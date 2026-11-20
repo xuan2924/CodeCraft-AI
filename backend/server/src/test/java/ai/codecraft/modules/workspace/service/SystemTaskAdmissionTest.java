@@ -1,5 +1,7 @@
 package ai.codecraft.modules.workspace.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -118,6 +120,16 @@ class SystemTaskAdmissionTest {
         assertEquals(true, fixture.store.find("task").quiescent());
         org.mockito.Mockito.verify(sandbox).stopSystemTask(org.mockito.ArgumentMatchers.any());
         org.mockito.Mockito.verify(sandbox, org.mockito.Mockito.never()).stopTask(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test void offlineExpiryCommitsQuiescenceBeforeAnyGoProbe() {
+        var fixture = new Fixture();
+        var sandbox = mock(SandboxWorkspaceGateway.class);
+        new TestTaskCoordinator(fixture.store, sandbox, null, null).observe(fixture.row);
+        assertThat(fixture.row.state()).isEqualTo("INTERRUPTED");
+        assertThat(fixture.row.quiescent()).isTrue();
+        assertThat(fixture.row.dispatched()).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
     }
 
     private static final class Fixture {

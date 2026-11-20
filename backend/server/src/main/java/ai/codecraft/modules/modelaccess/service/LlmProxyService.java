@@ -37,6 +37,17 @@ public class LlmProxyService {
     private final SlidingWindowRateLimiter limiter;
     private final ObjectMapper json;
     private final Clock clock;
+    private final java.util.Map<String, Integer> streamsByExercise = new java.util.HashMap<>();
+    private int inFlight;
+    private synchronized boolean tryAcquire(String exercise) {
+        int held = streamsByExercise.getOrDefault(exercise, 0);
+        if (inFlight >= 8 || held >= 2) return false;
+        streamsByExercise.put(exercise, held + 1); inFlight++;
+        return true;
+    }
+    private synchronized void release(String exercise) {
+        streamsByExercise.compute(exercise, (key, count) -> count == 1 ? null : count - 1); inFlight--;
+    }
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(0, 32, 30, TimeUnit.SECONDS, new SynchronousQueue<>());
     private record Packet(int status, String type, byte[] data, boolean end) { }
@@ -58,6 +69,13 @@ public class LlmProxyService {
 
     public void forward(String token, String path, byte[] body, String anthropicBeta, Output response) throws java.io.IOException {
         var grant = tokens.verify(token);
+        if (!tryAcquire(grant.exercise())) { response.setStatus(429); return; }
+        try { forwardGranted(grant, token, path, body, anthropicBeta, response); }
+        finally { release(grant.exercise()); }
+    }
+
+    private void forwardGranted(TerminalModelAccessService.Authority grant, String token, String path, byte[] body,
+        String anthropicBeta, Output response) throws java.io.IOException {
         var target = authority.resolve(grant);
         String suffix = switch (path) {
             case "/internal/llm-proxy/anthropic/v1/messages" -> target.connection().protocol().name().equals("ANTHROPIC") ? "messages" : null;
@@ -113,8 +131,14 @@ public class LlmProxyService {
             var buffer = new ByteArrayOutputStream();
             int status = 502;
             int tail = 0;
+            long checkedAt = System.nanoTime();
             while (true) {
-                try { tokens.verify(token); }
+                Packet packet = queue.poll(200, TimeUnit.MILLISECONDS);
+                try {
+                    if ((packet != null && packet.status() != 0) || System.nanoTime() - checkedAt >= TimeUnit.SECONDS.toNanos(1)) {
+                        tokens.verify(token); checkedAt = System.nanoTime();
+                    }
+                }
                 catch (RuntimeException revoked) {
                     state = "REVOKED";
                     if (!response.isCommitted()) response.setStatus(403);
@@ -125,7 +149,6 @@ public class LlmProxyService {
                     return;
                 }
                 if (System.nanoTime() >= deadline) throw new java.io.IOException("Proxy timeout");
-                Packet packet = queue.poll(200, TimeUnit.MILLISECONDS);
                 if (packet == null) continue;
                 if (packet.status() == -1) throw new java.io.IOException("Upstream unavailable");
                 if (packet.status() != 0) {
