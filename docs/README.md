@@ -16,6 +16,7 @@
    - [04 完整面试流程与 UI 重塑](evolution/04-interview-ui.md)
    - [05 Pi 极简工具链与有状态深度升级](evolution/05-minimal-tools-depth.md)
    - [06 存储内核 CAS 化、Harness 精度与黄金路径收口](evolution/06-cas-harness-and-golden-path.md)
+   - [07 执行归属隔离、任务族预算与控制面解耦](evolution/07-execution-attribution-and-family-budget.md)
 3. **快速上手演示与面试复盘（核心入口）**：
    - [面试速通图谱与七大后端考点面经表](interview-mastery-map.md)：3 天读代码路线 + 6 个高频深挖卡片 + **高可用/故障恢复/一致性/幂等/扩展/限流/取舍**直答话术。
    - [实操演示手册](cursor-demo-playbook.md)：类 Cursor 编码体验与 `/admin/operations` 沙箱发布动线。
@@ -33,6 +34,8 @@
 | 面试官可能深挖的问题 | 核心看哪篇文档 | 对应关键源码 |
 |---|---|---|
 | **为什么 Copilot 不用 LangChain4j AI Services 自动循环而选择自管 Loop？** | [ADR-0001](adr/0001-copilot-application-owned-loop.md)、[Copilot Loop 与工具](design/copilot-loop-and-tools.md) | `CopilotCoordinator.java`、`CopilotRunner.java`、`CopilotToolExecutor.java` |
+| **Copilot 任务族预算怎样做到派发前预留、未知不重发与安全点公平调度？** | [07 执行归属与任务族预算](evolution/07-execution-attribution-and-family-budget.md)、[Copilot Loop 与工具](design/copilot-loop-and-tools.md) | `V74__copilot_family_budget_and_fair_queue.sql`、`CopilotFamilyBudget.java`、`CopilotExecutionStore.java` |
+| **Go 执行异常隔离为何按工作区而非停收全节点？首派如何避免全盘扫描？** | [工作区与沙箱](design/workspace-and-sandbox.md)、[07 执行归属与任务族预算](evolution/07-execution-attribution-and-family-budget.md) | `slots_linux.go`、`registry_linux.go`、`TestTaskCoordinator.java` |
 | **如何防止多页面、AI、Bash 和手动保存把代码互相覆盖？** | [工作区与沙箱](design/workspace-and-sandbox.md)、[任务恢复与实时事件](design/task-recovery-and-realtime.md) | `mutation_linux.go`、`WorkspaceWriteService.java`、`WorkspaceAiOperationService.java` |
 | **Windows 本地开发 + Docker Linux 容器时遇到过什么跨端坑？** | [01 底座演进](evolution/01-foundation.md)、[ADR-0002](adr/0002-java-go-shared-linux-clock.md)、[ADR-0003](adr/0003-accept-shared-system-clock-risk.md) | `compose.yaml`、`PreparationReceiptValidator.java` |
 | **服务重启或 SSE 断线重连后，怎么保证已扣费的 LLM 调用不重复发、未完工具不错乱？** | [任务恢复与实时事件](design/task-recovery-and-realtime.md) | `CopilotTaskStore.java`、`TaskEventTransport.java`、`TransientTaskStreamHub.java` |
@@ -58,7 +61,7 @@
 |---|---|---|
 | `modules/identity` | 登录会话、图片验证码、CSRF、密码哈希与会话撤销 | `IdentityService.java`、`CaptchaService.java`、`IdentityRevocationBarrier.java` |
 | `modules/workspace` | 演练生命周期、暂停/挑战/冻结、受控测试、Dev PTY、面试官与报告 | `ExerciseService.java`、`WorkspaceAiOperationService.java`、`TerminalGateway.java`、`TestTaskService.java`、`InterviewerWorker.java`、`ReportTimelineReader.java` |
-| `modules/copilot` | 自管 Loop、工具目录、审批、steer/follow-up/BTW/子任务、压缩 | `CopilotCoordinator.java`、`CopilotRunner.java`、`CopilotToolCatalog.java`、`CopilotToolExecutor.java`、`CopilotProposalService.java` |
+| `modules/copilot` | 自管 Loop、工具目录、审批、任务族预算与安全点调度、steer/子任务/压缩 | `CopilotCoordinator.java`、`CopilotRunner.java`、`CopilotFamilyBudget.java`、`CopilotToolCatalog.java`、`CopilotToolExecutor.java`、`CopilotProposalService.java` |
 | `modules/modelaccess` | 三协议 SDK 适配、凭证加解密轮换、用量计费与 Host LLM Proxy | `ModelInvocationService.java`、`ModelSdkClientFactory.java`、`ModelCredentialCipher.java`、`ModelCostCalculator.java`、`LlmProxyController.java` |
 | `modules/platformagent` | 管理员面试官/评测官配置、版本检查、发布与演练绑定 | `PlatformAgentService.java`、`PlatformCheckWorker.java`、`PlatformBindingService.java` |
 | `modules/skills` | 个人 Skill 包解析（YAML 安全检查）、版本快照与按需读取 | `CopilotSkillService.java`、`CopilotSkillContext.java` |
@@ -69,7 +72,7 @@
 | 目录 | 职责说明 | 核心入口文件 |
 |---|---|---|
 | `workspace/` | 不可变 `commit-*` 文件树、路径/符号链接防御、多节点卷身份、栅栏、冻结与计量 | `service_linux.go`、`node_linux.go`、`mutation_linux.go`、`gate_linux.go`、`freeze_linux.go`、`capacity_linux.go` |
-| `execution/` | Docker 受限容器运行测试、Egress 白名单代理与 Dev PTY、孤儿清理与恢复 | `runner_linux.go`、`network_linux.go`、`terminal_linux.go`、`stop_linux.go`、`recovery_linux.go`、`orphans_linux.go` |
+| `execution/` | Docker 受限容器运行测试、Egress 白名单代理与 Dev PTY、风险槽隔离与恢复 | `runner_linux.go`、`slots_linux.go`、`network_linux.go`、`terminal_linux.go`、`stop_linux.go`、`recovery_linux.go`、`orphans_linux.go` |
 
 ### 3. 前端 Web IDE（`frontend/src/`）
 

@@ -6,7 +6,7 @@
 
 - 架构与源码入口：[开发导读](docs/README.md)
 - 核心概念对照：[术语表](GLOSSARY.md)
-- 演进与踩坑复盘：`docs/evolution/01~05`
+- 演进与踩坑复盘：`docs/evolution/01~07`
 - 模块设计专题：`docs/design/`
 - 重要架构决策：`docs/adr/`
 - 编码细则：[后端规范](backend/AGENTS.md)、[前端规范](frontend/AGENTS.md)

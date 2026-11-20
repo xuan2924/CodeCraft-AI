@@ -50,7 +50,7 @@
 | **`follow-up`** | 当前任务彻底结束后再执行的队列 | 绑定所属会话，按序派发；等待审批期间不会越过当前任务偷跑 |
 | **`New` / `Fork`** | 同一工作区上的多条对话分支 | `Fork` 必须落在工具调用与结果完整配对的安全点；**切换对话只换聊天，不复制或回滚代码文件** |
 | **`btw` 旁支** | 主线旁展开的只读技术讨论 | 不打断主任务执行，用户可选择将讨论结论显式带回主线 |
-| **`delegate_task`** | `EXECUTE`（默认）为单写 `CHILD`；`EXPLORE` 为只读调研 | 连续 Explore 请求最多 3 个一组原子启动，全部收敛后按原 position 回填；每父任务累计最多 8 个，所有子任务均禁止递归委派 |
+| **`delegate_task`** | `EXECUTE`（默认）为单写 `CHILD`；`EXPLORE` 为只读调研 | 连续 Explore 请求最多 3 个一组原子启动，受 `root_task_id` 单族至多占 1 worker 约束并共享家族持久预算，全部收敛后按原 position 回填；每父任务累计最多 8 个，所有子任务均禁止递归委派 |
 | **上下文压缩与双轨预算** | Token 预算与 JSON 传输字节上限分离，先零调用 Micro-compaction，再按窗口压力决定 LLM 摘要 | Token 估算结合会话最近真实 `usage.inputTokens` 动态校准（系数限制在 `0.5~3.0` 并统一应用于主请求与摘要请求），仅与模型 `contextWindow` 比较；UTF-8 编码字节数仅与 `execution.contextBytes()` 比较，不再混用单位取 `Math.min`。最近 `recentUnits` 完整单元之外的大型可重读结果优先投影为约 512 字节证据指针 |
 | **Skill 快照** | 按需加载任务指导包 | 个人原件上限 50 个 / 5 MiB；任务启动时固定已启用版本快照，`steer` 不刷新 |
 
@@ -64,7 +64,7 @@
 
 `GET /api/exercises/{exerciseId}/copilot/telemetry` 校验演练归属，返回 `totals` 与最近 20 项 `recentTasks`。`GET /api/admin/metrics/copilot` 仅对 ADMIN 返回跨演练数值汇总。账本复用任务、轮次、工具与委派检查点；不为统计另发请求、不重放工具。只读窗口利用率为已登记读槽数 /（窗口数 × 4）；无窗口时为 null。模型、工具耗时为已观测生命周期之和（工具可能等待审批、并行时间会重叠），不是进程 CPU 时间。`chatInputTokens/chatOutputTokens/chatCacheReadTokens/chatCacheWriteTokens` 只累计 CHAT 已知值，全缺失为 null，不含 SUMMARY；要比较总用量请查 usage 按 purpose 的分组。`recoveredRevisionConflicts` 只计最终成功任务中，冲突后有后续轮次成功读、且再后续轮次出现同名同参数工具 OK 的冲突；两次相同冲突只归最近一次。放弃旧操作并直接回答不算重试成功。
 
-设置 `COPILOT_IT_JDBC_URL` 指向可创建临时数据库的 PostgreSQL fixture 后运行 `CopilotReplayEvalTest`，结果位于 `backend/server/target/copilot-eval-report.{json,md}`。`DETERMINISTIC_SCRIPTED_BASELINE` 表示使用脚本模型而非供应商跑分；不配置测试数据库时跳过此项。
+设置 `COPILOT_IT_JDBC_URL` 指向可创建临时数据库的 PostgreSQL fixture 后运行 `CopilotReplayEvalTest`，结果位于 `backend/server/target/copilot-eval-report.{json,md}`。回放口径经 `familyEval` 统计全任务族累计模型调用、工具步数与请求/响应字节（不仅限于末次父消息），并与 `CopilotContextPlannerTest` 一并覆盖微压缩长/短轨迹配对消融；`DETERMINISTIC_SCRIPTED_BASELINE` 表示使用脚本模型而非供应商跑分，不配置测试数据库时跳过该 IT。
 
 ## 关键源码入口
 
