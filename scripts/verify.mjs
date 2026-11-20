@@ -44,6 +44,10 @@ const checks = await Promise.allSettled([
   check('Node contracts', process.execPath, ['--test', 'scripts/problem-contract.test.mjs', 'scripts/publication-contract.test.mjs', 'scripts/verification-budget.test.mjs', 'scripts/docker-images.test.mjs', 'scripts/model-config.test.mjs']),
   check('Java lint + quick behavior', windows ? 'mvnw.cmd' : './mvnw', ['-B', '-ntp', 'test'], join(root, 'backend/server')),
   check('Go quick behavior + vet', 'go', ['test', '-count=1', './internal/status', './internal/execution', './internal/security'], go.cwd),
+  process.platform === 'linux'
+    ? check('Linux workspace storage tests', 'go', ['test', '-count=1', './internal/workspace'], go.cwd)
+    : check('Linux workspace storage test compilation', 'go', ['test', '-c', '-o', windows ? 'NUL' : '/dev/null', './internal/workspace'], go.cwd,
+      { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' }),
   check('Linux Go compile + vet', 'go', ['vet', './...'], go.cwd, { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' }),
   check('Vue typecheck', npm, ['run', 'typecheck'], frontend.cwd),
   check('Vue lint', npm, ['run', 'lint'], frontend.cwd),
