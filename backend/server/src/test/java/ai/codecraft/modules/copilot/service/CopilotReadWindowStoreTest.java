@@ -35,7 +35,7 @@ class CopilotReadWindowStoreTest {
     private final WorkspaceAiOperationService operations = mock(WorkspaceAiOperationService.class);
     private final CopilotProperties limits = mock(CopilotProperties.class);
     private final CopilotExecutionStore store = new CopilotExecutionStore(tasks, mock(IdentityTransactionService.class), null, null, operations,
-        limits, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC), null, null, null, null, steers, null, null, null, null, null, null, mock(CopilotActivitySignals.class));
+        limits, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC), null, null, null, null, steers, null, null, null, null, null, null, mock(CopilotActivitySignals.class), new com.fasterxml.jackson.databind.ObjectMapper());
     private final List<ToolExecutionRequest> requests = List.of(request("old"), request("read"), request("grep"));
     private static ToolExecutionRequest request(String name) {
         return ToolExecutionRequest.builder().id(name).name(name).arguments("{}").build();
@@ -53,7 +53,7 @@ class CopilotReadWindowStoreTest {
         assertThat(admitted).extracting(tool -> tool.position()).containsExactly(1, 2);
         assertThat(admitted).extracting(tool -> tool.callId()).containsExactly("read", "grep");
         verify(tasks, never()).advanceTool(anyString(), anyInt(), anyBoolean());
-        assertThat(store.completeTool("task", "worker", admitted.getLast(), "{}", true)).isFalse();
+        assertThat(store.completeTool("task", "worker", admitted.getLast(), null, true)).isFalse();
         verify(tasks, never()).completeTool(anyString(), anyString(), anyString(), any());
         // An already admitted window must not be replayed after a partial restart.
         when(tasks.toolAt("turn", 1)).thenReturn(admitted.getFirst());

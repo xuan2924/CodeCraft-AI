@@ -31,7 +31,7 @@ public class CopilotToolExecutor {
     private final CopilotWebTools web;
     private final CopilotReferenceService references;
     private final CopilotDelegationService delegations;
-    public CopilotToolExecutor(CopilotReadTools reads, CopilotProposalPreparation preparation, CopilotProposalStore proposals, ObjectMapper json, CopilotTestTools tests, CopilotEvidenceTools evidence, CopilotSkillTools skills, CopilotCommandService commands, CopilotWebTools web, CopilotReferenceService references, CopilotDelegationService delegations, CopilotTaskRepository tasks) {
+    public CopilotToolExecutor(CopilotReadTools reads, CopilotProposalPreparation preparation, CopilotProposalStore proposals, @org.springframework.beans.factory.annotation.Qualifier("copilotToolJson") ObjectMapper json, CopilotTestTools tests, CopilotEvidenceTools evidence, CopilotSkillTools skills, CopilotCommandService commands, CopilotWebTools web, CopilotReferenceService references, CopilotDelegationService delegations, CopilotTaskRepository tasks) {
         this.tasks = tasks;
         this.commands = commands; this.web = web; this.references = references; this.delegations = delegations;
         this.reads = reads; this.preparation = preparation; this.proposals = proposals; this.json = json; this.tests = tests; this.evidence = evidence; this.skills = skills;
@@ -49,7 +49,7 @@ public class CopilotToolExecutor {
                 if (!(value instanceof ObjectNode arguments)) return new ToolOutcome.Completed(ToolOutcome.Code.INVALID_ARGUMENTS, "{\"code\":\"INVALID_ARGUMENTS\"}");
                 String revision = tasks.planningRevision(task.id());
                 if (revision == null || arguments.has("expected_revision") && (!arguments.path("expected_revision").isTextual() || !revision.equals(arguments.path("expected_revision").textValue()))) {
-                    return new ToolOutcome.Completed(ToolOutcome.Code.CONFLICT, "{\"code\":\"REVISION_CONFLICT\",\"notice\":\"Read current files before replanning.\"}");
+                    return new ToolOutcome.Completed(ToolOutcome.Code.CONFLICT, "{\"code\":\"REVISION_CONFLICT\",\"notice\":\"Read current files before replanning.\"}", true, null, null, null);
                 }
                 arguments.put("expected_revision", revision);
                 tool = new CopilotToolEntity(tool.id(), tool.turnId(), tool.taskId(), tool.exerciseId(), tool.position(), tool.callId(), tool.name(),
@@ -61,7 +61,7 @@ public class CopilotToolExecutor {
         } catch (CopilotEditException mismatch) {
             return new ToolOutcome.Completed(ToolOutcome.Code.INVALID_ARGUMENTS, json.writeValueAsString(Map.of("code", mismatch.code(), "path", mismatch.path(), "lineCount", mismatch.lineCount(), "suggestedLine", mismatch.suggestedLine())));
         }
-        return result.waiting() ? new ToolOutcome.Suspended() : new ToolOutcome.Completed(ToolOutcome.classify(json.readTree(result.body())), result.body());
+        return result.outcome();
     }
     public boolean explore(String name, String arguments) { return delegations.explore(name, arguments); }
 
@@ -70,30 +70,38 @@ public class CopilotToolExecutor {
             return new ToolOutcome.Completed(ToolOutcome.Code.DENIED, "{\"code\":\"DELEGATION_NOT_ALLOWED\"}");
         }
         var result = delegations.executeBatch(task, worker, tools);
-        return result.waiting() ? new ToolOutcome.Suspended() : new ToolOutcome.Completed(ToolOutcome.classify(json.readTree(result.body())), result.body());
+        return result.outcome();
     }
 
     private CopilotToolExecutionDTO executePrepared(CopilotTaskEntity task, String worker, CopilotToolEntity tool) throws JsonProcessingException, InterruptedException {
-        if (!CopilotToolPolicy.allows(task.lane(), tool.name())) return new CopilotToolExecutionDTO(false,
+        if (!CopilotToolPolicy.allows(task.lane(), tool.name())) return CopilotToolExecutionDTO.completed("DELEGATION_NOT_ALLOWED",
             json.writeValueAsString(Map.of("code", "BTW".equals(task.lane()) ? "BTW_READ_ONLY" : "DELEGATION_NOT_ALLOWED",
                 "notice", "This task lane does not allow the requested tool; no child or workspace operation was created.")));
         if ("delegate_task".equals(tool.name())) return delegations.execute(task, worker, tool);
-        if ("web_search".equals(tool.name()) || "web_read".equals(tool.name())) return new CopilotToolExecutionDTO(false, web.execute(task.sessionHash(), task.exerciseId(), tool.name(), tool.arguments()));
-        if ("read_source".equals(tool.name())) return new CopilotToolExecutionDTO(false, references.execute(task.sessionHash(), task.exerciseId(), tool.arguments()));
-        if ("load_skill".equals(tool.name())) return new CopilotToolExecutionDTO(false, skills.execute(task.id(), worker, tool.arguments()));
+        if ("web_search".equals(tool.name()) || "web_read".equals(tool.name())) return web.executeOutcome(task.sessionHash(), task.exerciseId(), tool.name(), tool.arguments());
+        if ("read_source".equals(tool.name())) return references.executeOutcome(task.sessionHash(), task.exerciseId(), tool.arguments());
+        if ("load_skill".equals(tool.name())) return skills.executeOutcome(task.id(), worker, tool.arguments());
         if ("run_tests".equals(tool.name())) return tests.execute(task, worker, tool);
         if ("bash".equals(tool.name())) return commands.execute(task, worker, tool);
-        if ("read_evidence".equals(tool.name())) return new CopilotToolExecutionDTO(false, evidence.execute(task.id(), worker, tool.arguments()));
+        if ("read_evidence".equals(tool.name())) return evidence.executeOutcome(task.id(), worker, tool.arguments());
         if (!CopilotToolCatalog.proposal(tool.name())) {
-            return new CopilotToolExecutionDTO(false, json.writeValueAsString(reads.execute(task.sessionHash(), task.exerciseId(), tool.name(), tool.arguments())));
+            var read = reads.execute(task.sessionHash(), task.exerciseId(), tool.name(), tool.arguments());
+            if ("OK".equals(read.code()) && "read".equals(CopilotToolCatalog.canonical(tool.name()))) {
+                String path = json.readTree(tool.arguments()).path("path").asText();
+                boolean observed = read.contentSha256() != null && read.contentSha256().matches("[0-9a-f]{64}")
+                    && !read.lines().isEmpty() && read.lines().getFirst().startsWith(path + ":");
+                return new CopilotToolExecutionDTO(false, json.writeValueAsString(read), read.code(), read.revision(),
+                    observed ? path : null, observed ? read.contentSha256() : null);
+            }
+            return CopilotToolExecutionDTO.completed(read.code(), json.writeValueAsString(read));
         }
         try {
             var prepared = preparation.prepare(task.sessionHash(), task.exerciseId(), tool.name(), tool.arguments(),
                 path -> tasks.observedDigest(task.id(), path));
-            if (proposals.register(task.id(), worker, tool.id(), prepared)) return new CopilotToolExecutionDTO(true, null);
-            return new CopilotToolExecutionDTO(false, json.writeValueAsString(Map.of("code", "PROPOSAL_PREVIOUSLY_REJECTED")));
+            if (proposals.register(task.id(), worker, tool.id(), prepared)) return CopilotToolExecutionDTO.suspended();
+            return CopilotToolExecutionDTO.completed("PROPOSAL_PREVIOUSLY_REJECTED", json.writeValueAsString(Map.of("code", "PROPOSAL_PREVIOUSLY_REJECTED")));
         } catch (BusinessException rejected) {
-            return new CopilotToolExecutionDTO(false, "REVISION_CONFLICT".equals(rejected.errorCode().code()) ? READ_TARGET
+            return CopilotToolExecutionDTO.completed(rejected.errorCode().code(), "REVISION_CONFLICT".equals(rejected.errorCode().code()) ? READ_TARGET
                 : json.writeValueAsString(Map.of("code", rejected.errorCode().code())));
         }
     }

@@ -25,9 +25,7 @@ import ai.codecraft.modules.workspace.service.StorageCapacityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.data.message.ChatMessageDeserializer;
 import dev.langchain4j.data.message.ChatMessageSerializer;
-import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -79,11 +77,10 @@ class CopilotRunnerTest {
             return result;
         });
         when(store.beginTool(eq("task"), eq("worker"), eq("turn"), any(), any())).thenAnswer(call -> tool(call.getArgument(3), position.get()));
-        when(store.completeTool(eq("task"), eq("worker"), any(), anyString(), anyBoolean())).thenAnswer(call -> {
+        when(store.completeTool(eq("task"), eq("worker"), any(), any(ToolOutcome.Completed.class), anyBoolean())).thenAnswer(call -> {
             CopilotToolEntity tool = call.getArgument(2);
             assertThat(tool.position()).isEqualTo(position.getAndIncrement());
-            var result = (ToolExecutionResultMessage) ChatMessageDeserializer.messageFromJson(call.getArgument(3));
-            assertThat(result.id()).isEqualTo(tool.callId());
+            assertThat(call.<ToolOutcome.Completed>getArgument(3).outcomeCode()).isEqualTo(ToolOutcome.Code.OK);
             completed.add(tool.position());
             if (call.<Boolean>getArgument(4)) finished.set(true);
             return true;
@@ -137,11 +134,12 @@ class CopilotRunnerTest {
         var cancelled = new CountDownLatch(1);
         when(tools.execute(any(), eq("worker"), any())).thenAnswer(call -> {
             CopilotToolEntity tool = call.getArgument(2);
-            entered.countDown();
-            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
-            if (tool.position() == 0) throw new InterruptedException("fixture interruption");
-            try { new CountDownLatch(1).await(); }
-            finally { cancelled.countDown(); }
+            try {
+                entered.countDown();
+                assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+                if (tool.position() == 0) throw new InterruptedException("fixture interruption");
+                new CountDownLatch(1).await();
+            } finally { if (tool.position() != 0) cancelled.countDown(); }
             throw new AssertionError("Expected cancellation");
         });
         try {

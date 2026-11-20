@@ -161,13 +161,14 @@ it('renders hostile tool text as plain text, not HTML', async () => {
 it('renders Pi-style assistant tool calls and structured tool receipts clearly', async () => {
   vi.mocked(api.messages).mockResolvedValue({
     messages: [
-      { id: '10000000-0000-0000-0000-000000000011', taskId: task.id, sequence: '1', kind: 'ASSISTANT', text: '先定位实现再编辑。\n工具调用：[read [c1], grep [c2], edit [c3]]' },
-      { id: '10000000-0000-0000-0000-000000000012', taskId: task.id, sequence: '2', kind: 'TOOL', text: 'read [c1]\n{"code":"OK","path":"src/Settlement.java","startLine":1,"endLine":40,"totalLines":90,"revision":"2","truncated":true}' },
+      { id: '10000000-0000-0000-0000-000000000011', taskId: task.id, sequence: '1', kind: 'ASSISTANT', text: '先定位实现再编辑。\n工具调用：[read [fake]]', toolCalls: ['read', 'grep', 'edit'].map((name, i) => ({ name, callId: `c${i+1}`, arguments: 'grep [fake]' })) },
+      { id: '10000000-0000-0000-0000-000000000012', taskId: task.id, sequence: '2', kind: 'TOOL', text: '', toolResult: { toolName: 'read', callId: 'c1', body: '{"code":"OK","path":"src/Settlement.java","startLine":1,"endLine":40,"totalLines":90,"revision":"2","truncated":true}' } },
     ],
     nextCursor: '2',
   });
   const wrapper = panel(); await flushPromises();
   const callChips = wrapper.get('[aria-label="发起的工具调用"]');
+  expect(callChips.findAll('.tool-call-chip')).toHaveLength(3);
   expect(callChips.text()).toContain('read');
   expect(callChips.text()).toContain('读取文件');
   expect(callChips.text()).toContain('grep');

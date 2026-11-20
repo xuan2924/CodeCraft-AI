@@ -78,7 +78,7 @@ public class ReportEvidenceCollector {
         for (var change : sample(changes, 12)) {
             evidence.add(item("change:" + change.id(), "CHANGE", change.id(), "代码变更 " + change.baseRevision() + " → " + change.resultRevision() + "，来源 " + change.source(), reports.encode(change), 2048));
         }
-        int messageCount = 0;
+        var sampledMessages = new java.util.HashSet<String>();
         var lanes = conversations.list(session, exercise);
         for (var conversation : sample(lanes, 4)) {
             var messages = new TreeMap<Long, CopilotMessageResponse>();
@@ -91,9 +91,9 @@ public class ReportEvidenceCollector {
             int tail = Math.max(0, ordered.size() - 3);
             var selected = Stream.concat(sample(ordered.subList(0, tail), 3).stream(), ordered.subList(tail, ordered.size()).stream());
             for (var message : selected.toList()) {
+                if (!sampledMessages.add(message.id())) continue;
                 evidence.add(item("message:" + message.id(), "COPILOT_MESSAGE", conversation.id() + "/" + message.id(),
                     "Copilot " + message.kind() + " 消息（序号 " + message.sequence() + "）", message.text(), 1024));
-                messageCount++;
             }
         }
         for (var question : sample(interviewer.history(session, exercise, null), 6)) {
@@ -103,7 +103,7 @@ public class ReportEvidenceCollector {
         if (!report.reviewSkipped()) evidence.add(item("review", "SELF_REVIEW", report.id(), "用户回顾自述（不可替代工程事实）", report.reviewText(), 4096));
         evidence.add(new ReportEvidenceDTO("scope", "SCOPE", report.id(), "有界取证，不代表全部历史均被模型阅读。",
             "Frozen files " + Math.min(paths.size(), 16) + "/" + paths.size() + "; retained changes sampled " + Math.min(changes.size(), 12)
-                + "; conversations sampled " + Math.min(lanes.size(), 4) + "/" + lanes.size() + "; messages sampled " + messageCount
+                + "; conversations sampled " + Math.min(lanes.size(), 4) + "/" + lanes.size() + "; messages sampled " + sampledMessages.size()
                 + ". File/message bodies may be truncated as marked. Skipped review: " + report.reviewSkipped() + ". Do not infer missing behavior or penalize skipped review.", true));
         var after = exercises.find(session, exercise);
         if (!after.workspaceInstanceId().equals(frozen.workspaceInstanceId()) || !after.revision().equals(frozen.revision())) throw new IllegalStateException("Frozen evidence scope changed");

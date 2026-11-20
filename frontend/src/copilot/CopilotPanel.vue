@@ -40,7 +40,7 @@ import CopilotProjectInstructions from './CopilotProjectInstructions.vue';
 import CopilotWebResult from './CopilotWebResult.vue';
 import CopilotToolResult from './CopilotToolResult.vue';
 import CopilotMessageBody from './CopilotMessageBody.vue';
-import { isStructuredToolReceipt, splitAssistantToolCalls } from './toolPresentation';
+import { toolMeta } from './toolPresentation';
 
 const props = withDefaults(defineProps<{
   owner: string;
@@ -686,32 +686,32 @@ const showTaskBanner = computed(() =>
             </button>
           </header>
           <CopilotWebResult
-            v-if="message.kind === 'TOOL' && /^web_(search|read) \[/.test(message.text)"
-            :text="message.text"
+            v-if="message.toolResult && ['web_read', 'web_search'].includes(message.toolResult.toolName)"
+            :result="message.toolResult"
             :scope="`${scope}/${message.id}`"
           />
           <CopilotToolResult
-            v-else-if="message.kind === 'TOOL' && isStructuredToolReceipt(message.text)"
-            :text="message.text"
+            v-else-if="message.toolResult"
+            :result="message.toolResult"
           />
           <template v-else-if="message.kind === 'ASSISTANT'">
             <CopilotMessageBody
-              v-if="splitAssistantToolCalls(message.text).body || message.thinking"
-              :text="splitAssistantToolCalls(message.text).body"
+              v-if="message.text || message.thinking"
+              :text="message.text"
               :thinking="message.thinking"
             />
             <div
-              v-if="splitAssistantToolCalls(message.text).calls.length"
+              v-if="message.toolCalls?.length"
               class="assistant-tool-calls"
               aria-label="发起的工具调用"
             >
               <span
-                v-for="call in splitAssistantToolCalls(message.text).calls"
+                v-for="call in message.toolCalls"
                 :key="call.callId"
                 class="tool-call-chip"
               >
                 <code>{{ call.name }}</code>
-                <span>{{ call.label }}</span>
+                <span>{{ toolMeta(call.name).label }}</span>
               </span>
             </div>
           </template>

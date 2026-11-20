@@ -26,7 +26,9 @@ export interface DisplayPreview {
   toolName?: string;
   toolArgBytes?: number;
 }
-export interface Message { sequence: string; id: string; taskId: string; kind: 'USER' | 'ASSISTANT' | 'TOOL'; text: string; thinking?: string }
+export interface ToolCall { callId: string; name: string; arguments: string }
+export interface ToolResult { callId: string; toolName: string; body: string }
+export interface Message { sequence: string; id: string; taskId: string; kind: 'USER' | 'ASSISTANT' | 'TOOL'; text: string; thinking?: string; toolCalls?: ToolCall[]; toolResult?: ToolResult }
 export interface Messages { messages: Message[]; nextCursor: string | null }
 function invalid(): never { throw new ApiError(502, 'INVALID_RESPONSE'); }
 function uuid(value: unknown): string { if (typeof value !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) return invalid(); return value; }
@@ -109,7 +111,22 @@ export async function messages(owner: string, exercise: string, after: string, s
     const thinking = thinkingText(entry.thinking, 524288);
     characters += entry.text.length + thinking.length; if (characters > 524288) return invalid();
     const kind = entry.kind === 'USER' ? 'USER' : entry.kind === 'ASSISTANT' ? 'ASSISTANT' : 'TOOL';
-    return { sequence: seq, id: uuid(entry.id), taskId: uuid(entry.taskId), kind, text: entry.text, thinking };
+    const calls = entry.toolCalls ?? [];
+    if (!Array.isArray(calls) || (calls.length && kind !== 'ASSISTANT')) return invalid();
+    const toolCalls = calls.map((c: unknown) => {
+      if (!object(c) || typeof c.callId !== 'string' || typeof c.name !== 'string' || typeof c.arguments !== 'string') return invalid();
+      characters += c.callId.length + c.name.length + c.arguments.length;
+      return { callId: c.callId, name: c.name, arguments: c.arguments };
+    });
+    const r = entry.toolResult;
+    let toolResult: ToolResult | undefined;
+    if (r != null) {
+      if (kind !== 'TOOL' || !object(r) || typeof r.callId !== 'string' || typeof r.toolName !== 'string' || typeof r.body !== 'string') return invalid();
+      characters += r.callId.length + r.toolName.length + r.body.length;
+      toolResult = { callId: r.callId, toolName: r.toolName, body: r.body };
+    }
+    if (characters > 524288) return invalid();
+    return { sequence: seq, id: uuid(entry.id), taskId: uuid(entry.taskId), kind, text: entry.text, thinking, toolCalls, toolResult };
   });
   const nextCursor = value.nextCursor === null ? null : sequence(value.nextCursor);
   if (nextCursor !== null && nextCursor !== items.at(-1)?.sequence) return invalid();

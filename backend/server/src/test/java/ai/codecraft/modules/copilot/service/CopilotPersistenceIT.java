@@ -462,7 +462,7 @@ class CopilotPersistenceIT {
         summaryExecution = proxy(new CopilotCompactionExecution(contextRepository, repository, sql.getMapper(CopilotSteerRepository.class), identity, coordination, operations, selection, limits, clock, callEvidence), CopilotCompactionExecution.class);
         var contextLimits = new CopilotContextProperties(80, 4, 8192, 4096, 8192, 512, 2048);
         execution = proxy(new CopilotExecutionStore(repository, identity, coordination, selection, operations, limits, clock, contextRepository,
-            sql.getMapper(CopilotProposalRepository.class), secrets, sql.getMapper(CopilotTestRepository.class), sql.getMapper(CopilotSteerRepository.class), callEvidence, skillSnapshots, sql.getMapper(CopilotCommandRepository.class), sql.getMapper(CopilotDelegationRepository.class), childExecutions, childCommands, mock(CopilotActivitySignals.class)), CopilotExecutionStore.class);
+            sql.getMapper(CopilotProposalRepository.class), secrets, sql.getMapper(CopilotTestRepository.class), sql.getMapper(CopilotSteerRepository.class), callEvidence, skillSnapshots, sql.getMapper(CopilotCommandRepository.class), sql.getMapper(CopilotDelegationRepository.class), childExecutions, childCommands, mock(CopilotActivitySignals.class), json), CopilotExecutionStore.class);
         var requestFactory = new CopilotRequestFactory();
         var planner = new CopilotContextPlanner(requestFactory, contextLimits, json, limits);
         contextPreparation = proxy(new CopilotContextPreparation(contextRepository, sql.getMapper(CopilotSteerRepository.class),

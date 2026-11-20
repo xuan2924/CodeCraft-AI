@@ -12,7 +12,7 @@ import CopilotUsage from './CopilotUsage.vue';
 import CopilotWebResult from './CopilotWebResult.vue';
 import { commandPolicy, errorMessage } from './errors';
 import { grantCopilotFeeConsent, hasCopilotFeeConsent } from './feeConsent';
-import { isStructuredToolReceipt } from './toolPresentation';
+
 
 const props = defineProps<{
   owner: string;
@@ -322,13 +322,13 @@ const messageList = computed(() => history.data.value?.messages ?? []);
           class="btw-tool-block"
         >
           <CopilotWebResult
-            v-if="/^web_(search|read) \[/.test(message.text)"
-            :text="message.text"
+            v-if="message.toolResult && ['web_search', 'web_read'].includes(message.toolResult.toolName)"
+            :result="message.toolResult"
             :scope="`${scope}/${message.id}`"
           />
           <CopilotToolResult
-            v-else-if="isStructuredToolReceipt(message.text)"
-            :text="message.text"
+            v-else-if="message.toolResult"
+            :result="message.toolResult"
           />
           <CopilotMessageBody
             v-else

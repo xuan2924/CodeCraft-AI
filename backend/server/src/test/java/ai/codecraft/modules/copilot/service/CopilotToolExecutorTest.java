@@ -23,20 +23,31 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class CopilotToolExecutorTest {
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = new ai.codecraft.common.config.ApplicationConfiguration().copilotToolJson(new ObjectMapper());
     private final CopilotTaskRepository tasks = mock(CopilotTaskRepository.class);
     private final CopilotProposalPreparation preparation = mock(CopilotProposalPreparation.class);
     private final CopilotProposalStore proposals = mock(CopilotProposalStore.class);
     private final CopilotTestTools tests = mock(CopilotTestTools.class);
     private final CopilotCommandService commands = mock(CopilotCommandService.class);
-    private final CopilotToolExecutor executor = new CopilotToolExecutor(mock(CopilotReadTools.class), preparation, proposals, json,
+    private final CopilotReadTools reads = mock(CopilotReadTools.class);
+    private final CopilotToolExecutor executor = new CopilotToolExecutor(reads, preparation, proposals, json,
         tests, mock(CopilotEvidenceTools.class), mock(CopilotSkillTools.class), commands, mock(CopilotWebTools.class),
         mock(CopilotReferenceService.class), mock(CopilotDelegationService.class), tasks);
+
+    @Test void longReadCarriesItsRevisionAndDigestIndependentlyOfDisplayText() throws Exception {
+        String line = "a:" + "x".repeat(8192);
+        String digest = "a".repeat(64);
+        when(reads.execute(any(), any(), any(), any())).thenReturn(new ai.codecraft.modules.copilot.model.dto.ReadToolResultDTO("OK", "7", List.of(line), false, digest));
+        var result = (ToolOutcome.Completed) executor.execute(task("MAIN"), "worker", tool("read", "{\"path\":\"a\"}"));
+        assertThat(result.outcomeCode()).isEqualTo(ToolOutcome.Code.OK);
+        assertThat(result.path()).isEqualTo("a"); assertThat(result.digest()).isEqualTo(digest); assertThat(result.revision()).isEqualTo("7");
+        assertThat(json.readTree(result.payload()).path("lines").get(0).asText()).isEqualTo(line);
+    }
 
     @Test void suppliesOnlyTheTasksPersistedBaselineAndRejectsExplicitMismatch() throws Exception {
         var task = task("MAIN");
         when(tasks.planningRevision("task")).thenReturn("7");
-        when(tests.execute(eq(task), eq("worker"), any())).thenReturn(new CopilotToolExecutionDTO(true, null));
+        when(tests.execute(eq(task), eq("worker"), any())).thenReturn(CopilotToolExecutionDTO.suspended());
         assertThat(executor.execute(task, "worker", tool("run_tests", "{\"target\":\"base\"}"))).isInstanceOf(ToolOutcome.Suspended.class);
         var supplied = ArgumentCaptor.forClass(CopilotToolEntity.class);
         verify(tests).execute(eq(task), eq("worker"), supplied.capture());
@@ -64,7 +75,10 @@ class CopilotToolExecutorTest {
         var prepared = new CopilotProposalPreparedDTO("instance", "7", "{}", "[]", List.of());
         when(preparation.prepare(eq("session"), eq("exercise"), eq("write"), any(), any())).thenReturn(prepared);
         when(proposals.register("task", "worker", "tool", prepared)).thenReturn(true);
-        assertThat(executor.execute(task("MAIN"), "worker", tool("write", "{\"path\":\"a\",\"content\":\"b\"}"))).isInstanceOf(ToolOutcome.Suspended.class);
+        assertThat(executor.execute(task("MAIN"), "worker", tool("write", "{\"path\":\"a\",\"content\":\"" + "b".repeat(128 * 1024) + "\"}"))).isInstanceOf(ToolOutcome.Suspended.class);
+        var oversized = (ToolOutcome.Completed) executor.execute(task("MAIN"), "worker", tool("write", "{\"content\":\"" + "b".repeat(192 * 1024) + "\"}"));
+        assertThat(oversized.outcomeCode()).isEqualTo(ToolOutcome.Code.INVALID_ARGUMENTS);
+        verify(proposals).register("task", "worker", "tool", prepared);
         var denied = executor.execute(task("BTW"), "worker", tool("edit", "{\"files\":[]}"));
         assertThat(((ToolOutcome.Completed) denied).outcomeCode()).isEqualTo(ToolOutcome.Code.DENIED);
         verify(preparation, never()).prepare(any(), any(), eq("edit"), any(), any());

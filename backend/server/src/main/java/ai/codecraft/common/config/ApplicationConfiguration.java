@@ -18,6 +18,14 @@ public class ApplicationConfiguration {
     @Primary
     ObjectMapper applicationJson(Jackson2ObjectMapperBuilder builder) { return builder.build(); }
 
+    @Bean("copilotToolJson")
+    public ObjectMapper copilotToolJson(@org.springframework.beans.factory.annotation.Qualifier("applicationJson") ObjectMapper primary) {
+        var tools = primary.copy();
+        tools.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxStringLength(256 * 1024)
+            .maxDocumentLength(256 * 1024).maxNestingDepth(32).build());
+        return tools;
+    }
+
     @Bean
     RequestBodyAdmission requestBodyAdmission(ObjectProvider<RequestBodyPolicy> policies) {
         return new RequestBodyAdmission(policies.orderedStream().toList());

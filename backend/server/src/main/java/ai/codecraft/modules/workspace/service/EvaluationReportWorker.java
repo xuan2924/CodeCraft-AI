@@ -84,6 +84,10 @@ public class EvaluationReportWorker {
             EvaluationReportDTO evaluation = null;
             try {
                 var evidence = collector.collect(ticket);
+                var ids = new java.util.HashSet<String>();
+                for (var item : evidence) {
+                    if (item.id() == null || item.id().isBlank() || !ids.add(item.id())) throw new IllegalStateException("Invalid evidence identity");
+                }
                 var version = bindings.version(exercise, PlatformRole.EVALUATOR);
                 if (!version.id().equals(ticket.platformVersionId())) throw new IllegalStateException("Evaluator binding changed");
                 var target = bindings.invocation(version);

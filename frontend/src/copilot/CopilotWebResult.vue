@@ -1,19 +1,20 @@
 <script setup lang="ts">
+import type { ToolResult } from './api';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import Button from '../components/ui/Button.vue';
 import { object } from '../api/request';
-const props = defineProps<{ text: string; scope: string }>();
+const props = defineProps<{ result: ToolResult; scope: string }>();
 interface Source { url: string; title: string; content: string; retainedTruncated: boolean }
 const parsed = computed(() => {
   try {
-    const value: unknown = JSON.parse(props.text.slice(props.text.indexOf('\n') + 1));
+    const value: unknown = JSON.parse(props.result.body);
     if (object(value) && typeof value.code === 'string' && value.kind === undefined && value.code !== 'OK') {
-      return { code: value.code, kind: props.text.startsWith('web_search [') ? 'SEARCH_SNIPPETS' : 'FETCHED_BODY', input: '', notice: '', sources: [] as Source[], credits: value.code === 'NOT_EXECUTED' ? '0' : null, usageUnknown: value.code !== 'NOT_EXECUTED' };
+      return { code: value.code, kind: props.result.toolName === 'web_search' ? 'SEARCH_SNIPPETS' : 'FETCHED_BODY', input: '', notice: '', sources: [] as Source[], credits: value.code === 'NOT_EXECUTED' ? '0' : null, usageUnknown: value.code !== 'NOT_EXECUTED' };
     }
     if (!object(value) || typeof value.code !== 'string' || !['SEARCH_SNIPPETS', 'FETCHED_BODY'].includes(String(value.kind)) || typeof value.input !== 'string'
       || !Array.isArray(value.sources) || value.sources.length > 5 || typeof value.usageUnknown !== 'boolean'
       || (value.serviceCredits !== null && (typeof value.serviceCredits !== 'string' || !/^\d+(?:\.\d+)?$/.test(value.serviceCredits)))) return null;
-    if (value.kind !== (props.text.startsWith('web_search [') ? 'SEARCH_SNIPPETS' : 'FETCHED_BODY')) return null;
+    if (value.kind !== (props.result.toolName === 'web_search' ? 'SEARCH_SNIPPETS' : 'FETCHED_BODY')) return null;
     const sources: Source[] = [];
     for (const source of value.sources) {
       if (!object(source) || typeof source.url !== 'string' || source.url.length > 2048 || typeof source.title !== 'string' || typeof source.content !== 'string'

@@ -51,7 +51,7 @@ import org.springframework.transaction.annotation.Propagation;
 /** Durable dispatch markers are committed before any model/network IO. */
 @Service
 public class CopilotExecutionStore {
-    private static final ObjectMapper TOOL_JSON = new ObjectMapper();
+    private final ObjectMapper toolJson;
     private final CopilotCallEvidence evidence;
     private static final long MODEL_CREDIT = 2 * 1024 * 1024;
     private final CopilotTaskRepository tasks;
@@ -76,7 +76,9 @@ public class CopilotExecutionStore {
 
     public CopilotExecutionStore(CopilotTaskRepository tasks, IdentityTransactionService identity,
         WorkspaceCoordinationStore workspace, ExerciseModelService models, WorkspaceAiOperationService operations,
-        CopilotProperties limits, Clock clock, CopilotCompactionRepository contexts, CopilotProposalRepository proposals, IdentitySecrets secrets, CopilotTestRepository tests, CopilotSteerRepository steers, CopilotCallEvidence evidence, SkillSnapshots skills, CopilotCommandRepository commands, CopilotDelegationRepository delegations, TestTaskStore testExecutions, CommandTaskStore commandExecutions, CopilotActivitySignals signals) {
+        CopilotProperties limits, Clock clock, CopilotCompactionRepository contexts, CopilotProposalRepository proposals, IdentitySecrets secrets, CopilotTestRepository tests, CopilotSteerRepository steers, CopilotCallEvidence evidence, SkillSnapshots skills, CopilotCommandRepository commands, CopilotDelegationRepository delegations, TestTaskStore testExecutions, CommandTaskStore commandExecutions, CopilotActivitySignals signals,
+        @org.springframework.beans.factory.annotation.Qualifier("copilotToolJson") ObjectMapper toolJson) {
+        this.toolJson = toolJson;
         this.signals = signals;
         this.testExecutions = testExecutions; this.commandExecutions = commandExecutions;
         this.commands = commands; this.delegations = delegations;
@@ -292,12 +294,12 @@ public class CopilotExecutionStore {
     }
 
     @Transactional
-    public boolean completeTool(String id, String worker, CopilotToolEntity tool, String payload, boolean last) {
+    public boolean completeTool(String id, String worker, CopilotToolEntity tool, ToolOutcome.Completed result, boolean last) {
         var task = owned(id, worker);
         if (task == null) return false;
         var turn = tasks.latestTurn(id);
         if (turn == null || !turn.id().equals(tool.turnId()) || !"TOOLS".equals(turn.state()) || turn.toolPosition() != tool.position()) return false;
-        return recordTool(task, turn, tool, payload, last);
+        return recordTool(task, turn, tool, result, last);
     }
 
     @Transactional
@@ -386,7 +388,7 @@ public class CopilotExecutionStore {
         if (!request.id().equals(tool.callId()) || !request.name().equals(tool.name()) || !request.arguments().equals(tool.arguments())) {
             throw new IllegalStateException("Waiting tool identity changed");
         }
-        if (!recordTool(task, turn, tool, ChatMessageSerializer.messageToJson(ToolExecutionResultMessage.from(request, body)),
+        if (!recordTool(task, turn, tool, resumedOutcome(body),
             tool.position() + 1 == assistant.toolExecutionRequests().size())) throw new IllegalStateException("Waiting tool result did not advance");
         var exercise = workspace.exercise(task.exerciseId());
         if (exercise == null || !"ACTIVE".equals(exercise.state()) || exercise.deadlineAt() == null || !clock.instant().isBefore(exercise.deadlineAt())) {
@@ -395,36 +397,30 @@ public class CopilotExecutionStore {
         signals.changed(id);
     }
 
-    private boolean recordTool(CopilotTaskEntity task, CopilotTurnEntity turn, CopilotToolEntity tool, String payload, boolean last) {
+    private ToolOutcome.Completed resumedOutcome(String payload) {
+        try {
+            var body = toolJson.readTree(payload);
+            var code = ToolOutcome.classify(body);
+            String wire = body.path("code").asText();
+            String revision = "APPLIED".equals(wire) ? body.path("revision").asText(null)
+                : "COMMAND_RESULT".equals(wire) ? body.path("result").path("synchronizedRevision").asText(null) : null;
+            return new ToolOutcome.Completed(code, payload, "REVISION_CONFLICT".equals(wire), revision, null, null);
+        } catch (JsonProcessingException malformed) { return new ToolOutcome.Completed(ToolOutcome.Code.LEGACY_UNCLASSIFIED, payload); }
+    }
+
+    private boolean recordTool(CopilotTaskEntity task, CopilotTurnEntity turn, CopilotToolEntity tool, ToolOutcome.Completed result, boolean last) {
+        String payload = ChatMessageSerializer.messageToJson(ToolExecutionResultMessage.from(tool.callId(), tool.name(), result.payload()));
         if (payload.getBytes(StandardCharsets.UTF_8).length > CopilotProperties.MAX_TOOL_PAYLOAD_BYTES) throw new IllegalArgumentException("Tool payload exceeds reserved storage");
         String message = UUID.randomUUID().toString();
         if (tasks.completeTool(tool.id(), "SUCCEEDED", message, clock.instant()) != 1) return false;
         tasks.message(new CopilotMessageEntity(0, message, task.id(), task.exerciseId(), "TOOL", payload, clock.instant()));
         String previous = tasks.batchSignature(turn.id());
-        var result = (ToolExecutionResultMessage) ChatMessageDeserializer.messageFromJson(payload);
-        try {
-            var body = TOOL_JSON.readTree(result.text());
-            var code = ToolOutcome.classify(body);
-            tasks.outcome(tool.id(), code.name(), body != null && "REVISION_CONFLICT".equals(body.path("code").asText()));
-            if (code == ToolOutcome.Code.OK) {
-                String revision = null;
-                if ("read".equals(CopilotToolCatalog.canonical(tool.name())) && "OK".equals(body.path("code").asText())) {
-                    revision = body.path("revision").asText(null);
-                    String path = TOOL_JSON.readTree(tool.arguments()).path("path").asText();
-                    String digest = body.path("contentSha256").asText("");
-                    if (digest.matches("[0-9a-f]{64}") && body.path("lines").path(0).asText().startsWith(path + ":")) tasks.observeFile(task.id(), path, digest);
-                } else if ("APPLIED".equals(body.path("code").asText())) {
-                    revision = body.path("revision").asText(null);
-                } else if ("COMMAND_RESULT".equals(body.path("code").asText())) {
-                    revision = body.path("result").path("synchronizedRevision").asText(null);
-                }
-                if (revision != null && revision.matches("0|[1-9][0-9]{0,18}")) tasks.updatePlanningRevision(task.id(), revision);
-            }
-        } catch (JsonProcessingException malformed) {
-            tasks.outcome(tool.id(), ToolOutcome.Code.LEGACY_UNCLASSIFIED.name(), false);
+        tasks.outcome(tool.id(), result.outcomeCode().name(), result.revisionConflict());
+        if (result.outcomeCode() == ToolOutcome.Code.OK) {
+            if (result.digest() != null) tasks.observeFile(task.id(), result.path(), result.digest());
+            if (result.revision() != null && result.revision().matches("0|[1-9][0-9]{0,18}")) tasks.updatePlanningRevision(task.id(), result.revision());
         }
-
-        tasks.batchProgress(turn.id(), secrets.fingerprint((previous == null ? "" : previous) + "\n" + tool.name() + "\n" + tool.arguments() + "\n" + result.text()));
+        tasks.batchProgress(turn.id(), secrets.fingerprint((previous == null ? "" : previous) + "\n" + tool.name() + "\n" + tool.arguments() + "\n" + result.payload()));
         if (tasks.advanceTool(turn.id(), tool.position(), last) != 1) throw new IllegalStateException("Tool checkpoint did not advance");
         operations.settle(task.exerciseId(), tool.id(), true);
         if (last) operations.settle(task.exerciseId(), turn.id(), true);

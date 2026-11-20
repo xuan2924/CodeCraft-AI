@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import type { ToolResult } from './api';
 import { computed } from 'vue';
 import { parseToolReceipt } from './toolPresentation';
 import CopilotMessageBody from './CopilotMessageBody.vue';
 
-const props = defineProps<{ text: string }>();
-const parsed = computed(() => parseToolReceipt(props.text));
+const props = defineProps<{ result: ToolResult }>();
+const parsed = computed(() => parseToolReceipt(props.result));
 const compactDefault = computed(() => {
   if (!parsed.value) return false;
   return parsed.value.statusTone !== 'danger' && parsed.value.rawPayload.length > 360;
@@ -65,7 +66,7 @@ const compactDefault = computed(() => {
   </section>
   <CopilotMessageBody
     v-else
-    :text="text"
+    :text="result.body"
   />
 </template>
 

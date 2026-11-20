@@ -83,6 +83,17 @@ class EvaluationReportWorkerTest {
         } finally { worker.close(); }
     }
     @Test
+    void duplicateEvidenceFailsPreparationWithoutDispatch() {
+        var item = new ai.codecraft.modules.workspace.model.dto.ReportEvidenceDTO("message:id", "COPILOT_MESSAGE", "parent/id", "summary", "text", false);
+        when(collector.collect(ticket)).thenReturn(List.of(item, item));
+        var worker = worker();
+        try {
+            worker.run("exercise");
+            verify(store, never()).dispatch(any(), any(), any());
+            verify(store).complete(ticket, null, null, null, "EVALUATION_PREPARATION_FAILED", false);
+        } finally { worker.close(); }
+    }
+    @Test
     void uncertainDriverFailureDoesNotRequestAutomaticRegeneration() throws Exception {
         when(driver.call(eq(target), any(), any(), anyInt(), any())).thenThrow(new IllegalStateException("unknown network outcome"));
         var worker = worker();

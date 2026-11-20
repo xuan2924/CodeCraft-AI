@@ -1,3 +1,4 @@
+import type { ToolResult } from './api';
 import { object } from '../api/request';
 
 export interface ToolMeta {
@@ -42,12 +43,6 @@ export interface ParsedToolReceipt {
   truncated: boolean;
 }
 
-const RECEIPT_RE = /^([a-z][a-z0-9_]{0,63}) \[([^\]]+)\]\r?\n([\s\S]*)$/;
-
-export function isStructuredToolReceipt(text: string): boolean {
-  return RECEIPT_RE.test(text);
-}
-
 function resolveStatusTone(code: string): 'accent' | 'warning' | 'danger' | undefined {
   if (['OK', 'SUCCEEDED', 'APPLIED', 'PASSED'].includes(code)) return 'accent';
   if (['WAITING', 'PENDING', 'INTERRUPTED', 'NOT_EXECUTED', 'APPLYING'].includes(code)) return 'warning';
@@ -55,12 +50,7 @@ function resolveStatusTone(code: string): 'accent' | 'warning' | 'danger' | unde
   return undefined;
 }
 
-export function parseToolReceipt(text: string): ParsedToolReceipt | null {
-  const match = RECEIPT_RE.exec(text);
-  if (!match) return null;
-  const toolName = match[1]!;
-  const callId = match[2]!;
-  const rawPayload = match[3] ?? '';
+export function parseToolReceipt({toolName, callId, body: rawPayload}: ToolResult): ParsedToolReceipt {
   const meta = toolMeta(toolName);
   const chips: string[] = [];
   let statusCode: string | null = null;
@@ -101,35 +91,4 @@ export function parseToolReceipt(text: string): ParsedToolReceipt | null {
     chips,
     truncated,
   };
-}
-
-export interface AssistantToolCall {
-  name: string;
-  callId: string;
-  label: string;
-}
-
-export function splitAssistantToolCalls(text: string): { body: string; calls: AssistantToolCall[] } {
-  const marker = '\n工具调用：[';
-  const idx = text.lastIndexOf(marker);
-  const startsWithMarker = idx === -1 && text.startsWith('工具调用：[');
-  if (idx === -1 && !startsWithMarker) return { body: text, calls: [] };
-
-  const start = startsWithMarker ? 0 : idx;
-  const listStart = startsWithMarker ? '工具调用：['.length : idx + marker.length;
-  if (!text.endsWith(']')) return { body: text, calls: [] };
-
-  const body = text.slice(0, start);
-  const inner = text.slice(listStart, -1).trim();
-  if (!inner) return { body: text, calls: [] };
-
-  const calls: AssistantToolCall[] = [];
-  const itemRe = /([a-z][a-z0-9_]{0,63}) \[([^\]]+)\]/g;
-  let found: RegExpExecArray | null;
-  while ((found = itemRe.exec(inner)) !== null) {
-    const name = found[1]!;
-    calls.push({ name, callId: found[2]!, label: toolMeta(name).label });
-  }
-  if (!calls.length) return { body: text, calls: [] };
-  return { body, calls };
 }

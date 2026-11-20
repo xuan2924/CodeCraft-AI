@@ -53,11 +53,11 @@ public class CopilotDelegationService {
                 store.startBatch(parent.id(), worker, inputs, measurement);
                 return true;
             });
-            return new CopilotToolExecutionDTO(true, null);
+            return CopilotToolExecutionDTO.suspended();
         } catch (BusinessException rejected) {
-            return new CopilotToolExecutionDTO(false, json.writeValueAsString(Map.of("code", rejected.errorCode().code(), "childCreated", false)));
+            return CopilotToolExecutionDTO.completed(rejected.errorCode().code(), json.writeValueAsString(Map.of("code", rejected.errorCode().code(), "childCreated", false)));
         } catch (JsonProcessingException malformed) {
-            return new CopilotToolExecutionDTO(false, "{\"code\":\"DELEGATION_INVALID_ARGUMENTS\",\"childCreated\":false}");
+            return CopilotToolExecutionDTO.completed("DELEGATION_INVALID_ARGUMENTS", "{\"code\":\"DELEGATION_INVALID_ARGUMENTS\",\"childCreated\":false}");
         }
     }
 

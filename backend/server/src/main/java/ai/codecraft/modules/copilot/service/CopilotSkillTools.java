@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ai.codecraft.modules.copilot.model.dto.CopilotToolExecutionDTO;
 import com.fasterxml.jackson.databind.ObjectReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -27,6 +28,9 @@ public class CopilotSkillTools {
         arguments = json.readerFor(JsonNode.class).with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
     public String execute(String taskId, String worker, String input) throws JsonProcessingException {
+        return executeOutcome(taskId, worker, input).body();
+    }
+    public CopilotToolExecutionDTO executeOutcome(String taskId, String worker, String input) throws JsonProcessingException {
         try {
             if (input == null || input.getBytes(StandardCharsets.UTF_8).length > 4096) throw invalid();
             JsonNode value;
@@ -48,9 +52,9 @@ public class CopilotSkillTools {
             if (offset > bytes.length || offset < bytes.length && (bytes[offset] & 0xc0) == 0x80) throw invalid();
             int end = offset + Math.min(bytes.length - offset, limit);
             while (end > offset && end < bytes.length && (bytes[end] & 0xc0) == 0x80) end--;
-            return json.writeValueAsString(new CopilotSkillResultDTO("OK", skill, source.versionId(), path, offset,
-                end == bytes.length ? null : end, bytes.length, end < bytes.length, new String(bytes, offset, end - offset, StandardCharsets.UTF_8)));
-        } catch (BusinessException failure) { return json.writeValueAsString(Map.of("code", failure.code())); }
+            return CopilotToolExecutionDTO.completed("OK", json.writeValueAsString(new CopilotSkillResultDTO("OK", skill, source.versionId(), path, offset,
+                end == bytes.length ? null : end, bytes.length, end < bytes.length, new String(bytes, offset, end - offset, StandardCharsets.UTF_8))));
+        } catch (BusinessException failure) { return CopilotToolExecutionDTO.completed(failure.code(), json.writeValueAsString(Map.of("code", failure.code()))); }
     }
     private int integer(JsonNode value, String field, int fallback) {
         if (!value.has(field)) return fallback;

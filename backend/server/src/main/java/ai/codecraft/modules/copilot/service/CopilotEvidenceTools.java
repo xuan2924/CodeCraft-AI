@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ai.codecraft.modules.copilot.model.dto.CopilotToolExecutionDTO;
 import com.fasterxml.jackson.databind.ObjectReader;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessageDeserializer;
@@ -34,6 +35,9 @@ public class CopilotEvidenceTools {
     }
 
     public String execute(String task, String worker, String arguments) throws JsonProcessingException {
+        return executeOutcome(task, worker, arguments).body();
+    }
+    public CopilotToolExecutionDTO executeOutcome(String task, String worker, String arguments) throws JsonProcessingException {
         try {
             if (arguments == null || CopilotContextPlanner.bytes(arguments) > 4096) throw invalid();
             JsonNode input;
@@ -55,12 +59,12 @@ public class CopilotEvidenceTools {
                 var result = new CopilotEvidenceResultDTO("OK", id, retained.kind(), Long.toString(retained.sequence()), offset,
                     end == text.length ? null : end, text.length, end < text.length, new String(text, offset, end - offset, StandardCharsets.UTF_8));
                 String encoded = json.writeValueAsString(result);
-                if (CopilotContextPlanner.bytes(encoded) <= 8192) return encoded;
+                if (CopilotContextPlanner.bytes(encoded) <= 8192) return CopilotToolExecutionDTO.completed(result.code(), encoded);
                 if (end == offset) throw new IllegalStateException("Evidence metadata exceeds its output bound");
                 end = offset + (end - offset) / 2;
             }
         } catch (BusinessException failure) {
-            return json.writeValueAsString(Map.of("code", failure.code()));
+            return CopilotToolExecutionDTO.completed(failure.code(), json.writeValueAsString(Map.of("code", failure.code())));
         }
     }
 

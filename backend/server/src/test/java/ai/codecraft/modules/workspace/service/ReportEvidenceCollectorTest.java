@@ -75,10 +75,12 @@ class ReportEvidenceCollectorTest {
         when(trace.timeline()).thenReturn(timeline);
         when(reports.view("session", "exercise")).thenReturn(trace);
         when(reports.encode(any())).thenAnswer(invocation -> String.valueOf((Object) invocation.getArgument(0)));
-        when(conversations.list("session", "exercise")).thenReturn(List.of(new CopilotConversationResponse("lane", "exercise", true, Instant.EPOCH)));
+        when(conversations.list("session", "exercise")).thenReturn(List.of(new CopilotConversationResponse("lane", "exercise", true, Instant.EPOCH),
+            new CopilotConversationResponse("fork", "exercise", false, Instant.EPOCH)));
         for (long cursor : List.of(0L, -1L)) {
             int start = cursor == 0 ? 1 : 301;
             var page = IntStream.range(start, start + 100).mapToObj(i -> new CopilotMessageResponse("" + i, "id" + i, "task", "USER", "message " + i, null)).toList();
+            when(copilot.messagesInConversation("session", "exercise", cursor, "fork")).thenReturn(new CopilotMessagesResponse(page, null));
             when(copilot.messagesInConversation("session", "exercise", cursor, "lane")).thenReturn(new CopilotMessagesResponse(page, null));
         }
         var evidence = collector.collect(ticket(null));

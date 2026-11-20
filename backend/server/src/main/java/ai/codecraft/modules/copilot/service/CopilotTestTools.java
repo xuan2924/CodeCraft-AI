@@ -43,16 +43,16 @@ public class CopilotTestTools {
             String cached = store.cached(task.id(), worker, request);
             if (cached != null) {
                 var result = json.readValue(cached, CopilotTestResultDTO.class);
-                return new CopilotToolExecutionDTO(false, json.writeValueAsString(new CopilotTestResultDTO(result.code(), true,
+                return CopilotToolExecutionDTO.completed(result.code(), json.writeValueAsString(new CopilotTestResultDTO(result.code(), true,
                     result.result(), result.logTruncated(), result.omittedLogBytes())));
             }
             capacity.admitHeavy(task.sessionHash(), task.exerciseId(), measurement -> {
                 store.start(task.id(), worker, tool.id(), request, measurement);
                 return null;
             });
-            return new CopilotToolExecutionDTO(true, null);
+            return CopilotToolExecutionDTO.suspended();
         } catch (BusinessException rejected) {
-            return new CopilotToolExecutionDTO(false, json.writeValueAsString(Map.of("code", rejected.errorCode().code())));
+            return CopilotToolExecutionDTO.completed(rejected.errorCode().code(), json.writeValueAsString(Map.of("code", rejected.errorCode().code())));
         }
     }
 

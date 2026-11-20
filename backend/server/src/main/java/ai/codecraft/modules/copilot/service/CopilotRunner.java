@@ -15,7 +15,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessageDeserializer;
 import dev.langchain4j.data.message.ChatMessageSerializer;
-import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
@@ -113,8 +112,7 @@ public class CopilotRunner {
                         var outcome = tools.executeExplorations(current, worker, admitted);
                         if (outcome.waiting()) return;
                         for (var tool : admitted) {
-                            if (!store.completeTool(id, worker, tool, ChatMessageSerializer.messageToJson(ToolExecutionResultMessage.from(
-                                requests.get(tool.position()), outcome.body())), tool.position() + 1 == requests.size())) return;
+                            if (!store.completeTool(id, worker, tool, (ToolOutcome.Completed) outcome, tool.position() + 1 == requests.size())) return;
                         }
                         position = exploreEnd - 1;
                         continue;
@@ -144,7 +142,7 @@ public class CopilotRunner {
                     }
                     var outcome = tools.execute(current, worker, tool);
                     if (outcome.waiting()) return;
-                    if (!store.completeTool(id, worker, tool, ChatMessageSerializer.messageToJson(ToolExecutionResultMessage.from(request, outcome.body())),
+                    if (!store.completeTool(id, worker, tool, (ToolOutcome.Completed) outcome,
                         position + 1 == assistant.toolExecutionRequests().size())) return;
                 }
             }
@@ -188,8 +186,7 @@ public class CopilotRunner {
                     }
                     if (outcome.waiting()) throw new IllegalStateException("Read-only tool suspended");
                     var tool = admitted.get(index);
-                    if (!store.completeTool(task.id(), worker, tool, ChatMessageSerializer.messageToJson(
-                        ToolExecutionResultMessage.from(requests.get(tool.position()), outcome.body())), tool.position() + 1 == requests.size())) return false;
+                    if (!store.completeTool(task.id(), worker, tool, (ToolOutcome.Completed) outcome, tool.position() + 1 == requests.size())) return false;
                 }
                 return true;
             } catch (ExecutionException failure) {

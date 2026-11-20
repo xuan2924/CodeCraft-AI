@@ -53,7 +53,7 @@ public class CopilotCommandService {
     public CopilotToolExecutionDTO execute(CopilotTaskEntity task, String worker, CopilotToolEntity tool) throws JsonProcessingException {
         try {
             var request = parse(tool.arguments());
-            if (store.register(task.id(), worker, tool.id(), request)) return new CopilotToolExecutionDTO(true, null);
+            if (store.register(task.id(), worker, tool.id(), request)) return CopilotToolExecutionDTO.suspended();
             return rejected("COMMAND_PREVIOUSLY_REJECTED");
         } catch (BusinessException rejected) { return rejected(rejected.errorCode().code()); }
     }
@@ -132,7 +132,7 @@ public class CopilotCommandService {
         } catch (JsonProcessingException invalid) { throw new IllegalStateException("Invalid command result checkpoint", invalid); }
     }
     private CopilotToolExecutionDTO rejected(String code) throws JsonProcessingException {
-        return new CopilotToolExecutionDTO(false, json.writeValueAsString(new CopilotCommandResultDTO(code, "", null, false, "0")));
+        return CopilotToolExecutionDTO.completed(code, json.writeValueAsString(new CopilotCommandResultDTO(code, "", null, false, "0")));
     }
     private BusinessException invalid() { return new BusinessException(CopilotErrorCode.COPILOT_INVALID_REQUEST); }
 }
