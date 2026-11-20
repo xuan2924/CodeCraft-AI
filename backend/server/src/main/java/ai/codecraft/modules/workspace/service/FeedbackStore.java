@@ -81,12 +81,11 @@ public class FeedbackStore {
     }
     @Transactional
     public FeedbackResponse reply(String session, String id, String key, String reply) {
-        var actor = identity.authorizeMutation(session);
-        if (!"ADMIN".equals(actor.role())) throw new BusinessException(IdentityErrorCode.FORBIDDEN);
+        identity.checkAdministrator(session);
         key(key); text(reply); cursor(id);
         var initial = feedback.find(id);
         if (initial == null) fail(WorkspaceErrorCode.RESOURCE_NOT_FOUND);
-        identity.lockResourceOwner(initial.userId());
+        identity.authorizeAdministratorForOwner(session, initial.userId());
         var current = feedback.find(id);
         if (current == null || !feedback.live(current.exerciseId(), clock.instant())) fail(WorkspaceErrorCode.RESOURCE_NOT_FOUND);
         if ("HANDLED".equals(current.state())) {

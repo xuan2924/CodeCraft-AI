@@ -98,7 +98,22 @@ class FeedbackStoreTest {
         assertThatThrownBy(() -> store.reply("admin", TARGET, "another", "更改回复")).hasMessage("IDEMPOTENCY_CONFLICT");
         when(repository.live("exercise", now)).thenReturn(false);
         assertThatThrownBy(() -> store.reply("admin", TARGET, "reply-key", "已核对")).hasMessage("RESOURCE_NOT_FOUND");
+    }
+    @Test
+    void unauthorizedReplyCannotProbeFeedbackIds() {
+        org.mockito.Mockito.doThrow(new BusinessException(ai.codecraft.modules.identity.model.exception.IdentityErrorCode.FORBIDDEN))
+            .when(identity).checkAdministrator("session");
         assertThatThrownBy(() -> store.reply("session", TARGET, "reply-key", "伪造管理员")).hasMessage("FORBIDDEN");
+        verify(repository, never()).find(anyString());
+    }
+    @Test
+    void replyRechecksAdministratorAndOwnerTogetherBeforeWriting() {
+        when(repository.find(TARGET)).thenReturn(new FeedbackEntity(TARGET, "exercise", "owner", "submit", "digest", "snapshot", "PENDING", null, null, now, null));
+        org.mockito.Mockito.doThrow(new BusinessException(ai.codecraft.modules.identity.model.exception.IdentityErrorCode.UNAUTHENTICATED))
+            .when(identity).authorizeAdministratorForOwner("admin", "owner");
+        assertThatThrownBy(() -> store.reply("admin", TARGET, "key", "reply")).hasMessage("UNAUTHENTICATED");
+        verify(identity, never()).authorizeMutation(anyString());
+        verify(repository, never()).reply(anyString(), anyString(), anyString(), any());
     }
     @Test
     void administrativeListIsNotAvailableToUsersAndUserListIsOwnerScoped() {

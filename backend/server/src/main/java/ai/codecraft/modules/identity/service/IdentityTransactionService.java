@@ -79,6 +79,21 @@ public class IdentityTransactionService {
         if (mapper.lockUser(userId) == null) throw new IdentityFailure(IdentityErrorCode.UNAUTHENTICATED);
     }
 
+    @Transactional(readOnly = true)
+    public void checkAdministrator(String sessionHash) {
+        var actor = authenticateInside(sessionHash, false);
+        requireAdministrator(actor);
+        requireOpenAdmission(actor.user().id());
+    }
+
+    @Transactional
+    public void authorizeAdministratorForOwner(String sessionHash, String ownerId) {
+        var session = mapper.session(sessionHash);
+        if (session == null) throw new IdentityFailure(IdentityErrorCode.UNAUTHENTICATED);
+        mapper.lockUsers(session.userId(), ownerId);
+        checkAdministrator(sessionHash);
+    }
+
     // Joins the caller's short transaction so mutations and identity revocation share the user lock.
     @Transactional
     public SessionAuthorizationDTO authorizeMutation(String sessionHash) { return lockedAuthorization(sessionHash); }

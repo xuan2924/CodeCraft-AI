@@ -162,7 +162,7 @@ class ModelConnectionPersistenceIT {
         rotatedCipher = new ModelCredentialCipher(new ModelSecurityProperties("rotated", "fixture:" + Base64.getEncoder().encodeToString(fixtureKey)
             + ",rotated:" + Base64.getEncoder().encodeToString("n".repeat(32).getBytes(StandardCharsets.US_ASCII))));
         rotation = transactional(new ModelCredentialRotationStore(identity, repository, rotatedCipher), ModelCredentialRotationStore.class);
-        retention = transactional(new ModelCheckRetentionService(sql.getMapper(ModelCheckRepository.class), identity, clock), ModelCheckRetentionService.class);
+        retention = transactional(new ModelCheckRetentionService(sql.getMapper(ModelCheckRepository.class), identity, Clock.offset(clock, Duration.ofDays(31))), ModelCheckRetentionService.class);
         var receipts = new ModelCommandReceipts(repository, secrets, new ObjectMapper().findAndRegisterModules(), clock);
         service = transactional(new ModelConnectionService(repository, identity, cipher, new ModelConnectionValidator(), receipts, clock), ModelConnectionService.class);
         models = transactional(new ModelConfigurationService(sql.getMapper(ModelConfigurationRepository.class), repository, identity,
@@ -279,8 +279,8 @@ class ModelConnectionPersistenceIT {
             assertThat(dispatches.complete(request.requestId(), worker, 100, null)).isTrue();
         }
         var reused = checks.start("session", model.id(), "reused", true);
-        var cutoff = NOW.minus(Duration.ofDays(30));
-        jdbc.update("UPDATE personal_model_check SET completed_at=? WHERE id=?::uuid", Timestamp.from(cutoff), original.id());
+        var cutoff = NOW.plus(Duration.ofDays(1));
+        jdbc.update("UPDATE personal_model_check SET completed_at=? WHERE id=?::uuid", Timestamp.from(NOW), original.id());
         assertThat(retention.deleteExpired(original.id())).isFalse();
         assertThat(checks.status("session", reused.id()).basic().valid()).isTrue();
         jdbc.update("UPDATE personal_model_check SET completed_at=? WHERE id=?::uuid", Timestamp.from(cutoff.plusSeconds(1)), reused.id());
@@ -294,6 +294,13 @@ class ModelConnectionPersistenceIT {
         assertThat(checks.status("session", reused.id()).basic().valid()).isTrue();
         assertThat(retention.deleteExpired(original.id())).isFalse();
         assertThat(retention.deleteExpired(reused.id())).isTrue();
+        var proofs = new ModelInvocationReferenceDTO(connection.id(), model.id(), 1, 1);
+        assertThat(retention.deleteExpired(original.id())).isFalse();
+        checks.requireValid("session", proofs);
+        models.update("session", model.id(), "change", model("Fixture", "changed-model", "1"));
+        assertThatThrownBy(() -> checks.requireValid("session", proofs)).hasMessage("MODEL_VERSION_CONFLICT");
+        assertThatThrownBy(() -> checks.requireValid("session", new ModelInvocationReferenceDTO(connection.id(), model.id(), 1, 2)))
+            .hasMessage("MODEL_CHECK_REQUIRED");
         assertThat(retention.deleteExpired(original.id())).isTrue();
         assertThat(retention.deleteExpired(original.id())).isFalse();
         assertThatThrownBy(() -> checks.status("session", original.id())).isInstanceOfSatisfying(BusinessException.class,

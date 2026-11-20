@@ -44,10 +44,28 @@ public interface ModelCheckRepository {
     String priceSnapshot(String id);
     @Update("UPDATE personal_model_check_request SET usage_payload=#{raw},usage_facts=#{receipt.factsPayload}::jsonb,estimated_cost=#{receipt.amount},cost_currency=#{receipt.currency},price_reason=#{receipt.priceReason} WHERE id=#{id}::uuid AND usage_facts IS NULL")
     int accounting(String id, String raw, ModelUsageReceiptDTO receipt);
-    @Select("SELECT c.id::text FROM personal_model_check c WHERE c.completed_at<=#{cutoff} AND c.status NOT IN ('QUEUED','RUNNING') AND NOT EXISTS (SELECT 1 FROM personal_model_check_reuse u JOIN personal_model_check_request r ON r.id=u.basic_request_id OR r.id=u.tool_request_id WHERE r.check_id=c.id AND u.check_id<>c.id) ORDER BY c.completed_at,c.id LIMIT 100")
+    String EXPIRED_HISTORY = """
+        c.completed_at<=#{cutoff} AND c.status NOT IN ('QUEUED','RUNNING') AND NOT EXISTS (
+          SELECT 1 FROM personal_model_check_reuse u JOIN personal_model_check_request r
+            ON r.id=u.basic_request_id OR r.id=u.tool_request_id WHERE r.check_id=c.id AND u.check_id<>c.id
+        ) AND NOT EXISTS (
+          SELECT 1 FROM personal_model_configuration m JOIN personal_model_connection conn ON conn.id=m.connection_id
+          JOIN personal_model_check_request proof ON proof.check_id=c.id AND proof.ordinal IN (1,3) AND proof.status='SUCCEEDED'
+          WHERE m.id=c.model_configuration_id AND conn.id=c.connection_id AND m.user_id=c.user_id AND conn.user_id=c.user_id
+            AND m.deleted_at IS NULL AND conn.deleted_at IS NULL AND m.configuration_version=c.model_configuration_version
+            AND conn.configuration_version=c.connection_configuration_version AND NOT EXISTS (
+              SELECT 1 FROM personal_model_check newer JOIN personal_model_check_request r ON r.check_id=newer.id
+              WHERE newer.user_id=c.user_id AND newer.model_configuration_id=m.id AND newer.connection_id=conn.id
+                AND newer.model_configuration_version=m.configuration_version AND newer.connection_configuration_version=conn.configuration_version
+                AND r.ordinal=proof.ordinal AND r.status='SUCCEEDED' AND (r.completed_at,r.id)>(proof.completed_at,proof.id)
+            )
+        )
+        """;
+
+    @Select("SELECT c.id::text FROM personal_model_check c WHERE " + EXPIRED_HISTORY + " ORDER BY c.completed_at,c.id LIMIT 100")
     List<String> retentionCandidates(Instant cutoff);
 
-    @Select("SELECT EXISTS(SELECT 1 FROM personal_model_check c WHERE c.id=#{id}::uuid AND c.completed_at<=#{cutoff} AND c.status NOT IN ('QUEUED','RUNNING') AND NOT EXISTS (SELECT 1 FROM personal_model_check_reuse u JOIN personal_model_check_request r ON r.id=u.basic_request_id OR r.id=u.tool_request_id WHERE r.check_id=c.id AND u.check_id<>c.id))")
+    @Select("SELECT EXISTS(SELECT 1 FROM personal_model_check c WHERE c.id=#{id}::uuid AND " + EXPIRED_HISTORY + ")")
     boolean retentionEligible(@Param("id") String id, @Param("cutoff") Instant cutoff);
 
     @Delete("DELETE FROM personal_model_check_reuse WHERE check_id=#{id}::uuid")
