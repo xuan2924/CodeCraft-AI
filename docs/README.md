@@ -18,7 +18,10 @@
    - [06 存储内核 CAS 化、Harness 精度与黄金路径收口](evolution/06-cas-harness-and-golden-path.md)
    - [07 执行归属隔离、任务族预算与控制面解耦](evolution/07-execution-attribution-and-family-budget.md)
 3. **快速上手演示与面试复盘（核心入口）**：
+   - [系统架构边界、防御机制与技术权衡指南](architecture-defense-and-tradeoffs.md)：对抗性审查提炼出的**三分钟白板（3 事实所有者 + 2 提交点 + 5 条不变量）**、Anti-Goals 边界裁决、未知副作用对账与高频技术辩护话术。
    - [面试速通图谱与七大后端考点面经表](interview-mastery-map.md)：3 天读代码路线 + 6 个高频深挖卡片 + **高可用/故障恢复/一致性/幂等/扩展/限流/取舍**直答话术。
+   - [面试源码走读：一次演练，六条链路](interview-source-walkthrough.md)：从发布、写入、测试到 Copilot、终端和删除，沿源码区分业务受理与物理结果。
+   - [源码故障面试手册](interview-failure-drills.md)：六道故障题、三个可用 Git diff 核验的 STAR 故事、三组递进追问与验证边界。
    - [实操演示手册](cursor-demo-playbook.md)：类 Cursor 编码体验与 `/admin/operations` 沙箱发布动线。
    - [验证证据台账](verification-evidence-ledger.md)：严格区分真 Docker、PG+脚本基准、前端单测的三层实证。
 4. **初学者读代码推荐顺序（先主干、后边界）**：
@@ -47,6 +50,7 @@
 | **用户 API Key 怎么安全保存？不信任内网限制时怎么控 SSRF？** | [模型接入与安全](design/model-access-and-security.md)、[ADR-0004](adr/0004-model-url-https-only.md) | `ModelCredentialCipher.java`、`ModelConnectionValidator.java`、`ModelCredentialRotationCoordinator.java` |
 | **如何防止模型编造 `expected_revision`、怎么把工具改造得像 Pi 一样流畅？** | [05 深度升级](evolution/05-minimal-tools-depth.md)、[Copilot Loop 与工具](design/copilot-loop-and-tools.md) | `CopilotToolCatalog.java`、`CopilotReadTools.java`、`CopilotProposalPreparation.java` |
 | **面试官怎么做到不泄露挑战题目、分主题渐进提示和基于代码证据追问？** | [面试与评测](design/interview-evaluation.md) | `InterviewerWorker.java`、`InterviewerContextCollector.java`、`ExercisePauseStore.java` |
+| **为什么不用分布式事务保证 PG、文件系统和 Docker 一致？大模型死循环与未知计费怎么兜底？** | [架构防御与权衡指南](architecture-defense-and-tradeoffs.md) | `slots_linux.go`、`CopilotFamilyBudget.java`、`CopilotRunner.java` |
 
 | **面向候选人与管理员：怎么用这套类 Cursor 工作台与沙箱题库系统？** | [实操演示手册](cursor-demo-playbook.md) | `WorkspacePage.vue`、`AdminOperationsPage.vue`、`validate-problem.mjs` |
 | **面向面试官与本人复盘：3 天速通与核心架构深挖图谱** | [面试速通图谱](interview-mastery-map.md)、[验证证据台账](verification-evidence-ledger.md) | `CopilotRunner.java`、`CopilotContextPlanner.java`、`CopilotReplayEvalTest.java` |
