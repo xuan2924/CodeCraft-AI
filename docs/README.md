@@ -20,8 +20,8 @@
 3. **快速上手演示与面试复盘（核心入口）**：
    - [系统架构边界、防御机制与技术权衡指南](architecture-defense-and-tradeoffs.md)：对抗性审查提炼出的**三分钟白板（3 事实所有者 + 2 提交点 + 5 条不变量）**、Anti-Goals 边界裁决、未知副作用对账与高频技术辩护话术。
    - [面试速通图谱与七大后端考点面经表](interview-mastery-map.md)：3 天读代码路线 + 6 个高频深挖卡片 + **高可用/故障恢复/一致性/幂等/扩展/限流/取舍**直答话术。
-   - [面试源码走读：一次演练，六条链路](interview-source-walkthrough.md)：从发布、写入、测试到 Copilot、终端和删除，沿源码区分业务受理与物理结果。
-   - [源码故障面试手册](interview-failure-drills.md)：六道故障题、三个可用 Git diff 核验的 STAR 故事、三组递进追问与验证边界。
+   - [面试源码走读：一次演练，六条链路](interview-source-walkthrough.md)：先看一页纸，再沿发布、写入、测试、Copilot、终端和删除六条链路，区分业务受理与物理结果。
+   - [源码故障面试手册](interview-failure-drills.md)：六道故障题、三个可用 Git diff 核验的 STAR 故事、防翻车清单、三组递进追问与证据边界。
    - [实操演示手册](cursor-demo-playbook.md)：类 Cursor 编码体验与 `/admin/operations` 沙箱发布动线。
    - [验证证据台账](verification-evidence-ledger.md)：严格区分真 Docker、PG+脚本基准、前端单测的三层实证。
 4. **初学者读代码推荐顺序（先主干、后边界）**：
