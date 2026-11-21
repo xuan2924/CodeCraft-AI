@@ -13,6 +13,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.StandardEnvironment;
 
 @ExtendWith(OutputCaptureExtension.class)
 class ConfigurationBindingTest {
@@ -21,6 +22,12 @@ class ConfigurationBindingTest {
     static class Bindings { }
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
+        .withInitializer(context -> {
+            // Test missing values and defaults against the fixture, not the developer's configuration.
+            var sources = context.getEnvironment().getPropertySources();
+            sources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+            sources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+        })
         .withUserConfiguration(Bindings.class)
         .withPropertyValues("identity.public-origin=https://example.test", "tracer.sandbox-port=9090");
 
@@ -67,9 +74,17 @@ class ConfigurationBindingTest {
     }
 
     @Test
-    void missingKeyAndInvalidPortFailClosed() {
-        runner.run(context -> assertThat(context).hasFailed());
+    void missingFingerprintKeyFailsClosed() {
+        runner.run(context -> assertThat(context.getStartupFailure())
+            .hasRootCauseInstanceOf(IllegalArgumentException.class)
+            .hasRootCauseMessage("Set IDENTITY_FINGERPRINT_KEY to 32 random bytes encoded as hex"));
+    }
+
+    @Test
+    void invalidSandboxPortFailsClosed() {
         runner.withPropertyValues("identity.fingerprint-key=" + "01".repeat(32), "tracer.sandbox-port=0")
-            .run(context -> assertThat(context).hasFailed());
+            .run(context -> assertThat(context.getStartupFailure())
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("SANDBOX_PORT must be between 1 and 65535"));
     }
 }
