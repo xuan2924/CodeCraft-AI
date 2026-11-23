@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stage 3 · 并发防覆盖与跨端一致性 | CodeCraft-AI</title>
+<link rel="stylesheet" href="./stage-theme.css" />
+</head>
+<body class="theme-s3">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <nav class="stage-nav">
+      <a class="stage-link" href="./index.html">总览</a>
+      <a class="stage-link" href="./stage-0-backbone.html">S0 全局主干</a>
+      <a class="stage-link" href="./stage-1-copilot-loop.html">S1 Copilot Loop</a>
+      <a class="stage-link" href="./stage-2-async-budget.html">S2 异步与预算</a>
+      <a class="stage-link current" href="./stage-3-concurrency-sandbox.html">S3 并发与沙箱</a>
+      <a class="stage-link" href="./stage-4-security-interviewer.html">S4 安全与面试官</a>
+    </nav>
+    <div class="part-links">
+      <a href="#part1">1. 痛点事故</a>
+      <a href="#part2">2. Why Not</a>
+      <a href="#part3">3. 靶场与源码</a>
+      <a href="#part4">4. 代价边界</a>
+      <a href="#part5">5. 高阶追问</a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div class="hero">
+    <div>
+      <span class="hero-kicker">STAGE 3 / 5 · FENCING, CAS &amp; SANDBOX ISOLATION</span>
+      <h1>并发防覆盖与 Java ↔ Go 跨端一致性</h1>
+      <p>
+        当浏览器多标签页、Copilot 修改提案、交互 PTY 终端和受控 Docker 测试同时作用于同一份代码目录，任何把所有状态揉成一个 <code>version</code> 的偷懒做法都会酿成静默覆盖。本阶段深入拆解 <strong>6 个正交栅栏字段</strong>、<strong>Go 不可变 CAS 原子提交</strong>、<strong><code>|active ∪ uncertain|</code> 风险槽隔离</strong> 与 <strong>512 MiB 轻重准入分流</strong>。
+      </p>
+    </div>
+    <div class="smart-box">
+      <h2>本阶段 SMART 验收目标（10~15 min）</h2>
+      <ul class="smart-list">
+        <li><strong>S（具体）</strong>：分清 6 个版本/栅栏字段职责、Go CAS 提交流水线、风险槽隔离与 512 MiB 配额分流。</li>
+        <li><strong>M（可衡量）</strong>：在终端通过 2 道并发栅栏与 Go 沙箱故障隔离追问。</li>
+        <li><strong>R（关联）</strong>：把 Stage 0 的「两提交点」真正落到 Go + Java 源码行。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Part 1 -->
+  <section id="part1">
+    <div class="section-head">
+      <span class="step-num">PART 1</span>
+      <h2>如果不做正交栅栏与风险槽隔离，会出什么事故？</h2>
+    </div>
+    <div class="grid-3">
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 1 · 静默覆盖与乱序回退</span>
+        <h3>多标签页、AI、Bash 和迟到 RPC 互相踩踏</h3>
+        <p>标签页 A 暂停演练，但标签页 B 几秒前发出的写 RPC 迟到落盘；或者迟到的 SSE 轮询把 UI 状态倒退回旧版本；或者开着 PTY 终端改代码同时编辑器强行覆盖。</p>
+      </div>
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 2 · 故障半径爆炸</span>
+        <h3>一个容器创建失联，整台 Go 节点瘫痪</h3>
+        <p>某个工作区创建 Docker 容器超时且查不到 ID。如果轻信 <code>NotFound</code> 直接解锁，迟到容器会脏写磁盘；但如果直接把整台 Go 节点 <code>blocked=true</code>，全节点其他健康演练全被连坐阻塞。</p>
+      </div>
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 3 · 扫盘雪崩与配额穿底</span>
+        <h3>每次发消息都扫盘，或者交卷时磁盘满导致无法评分</h3>
+        <p>如果每次发聊天、审批、切页都调 Go 全盘 <code>MeasureExerciseStorage()</code>，磁盘 IO 立刻打爆；反之不预留保底空间，写满 512 MiB 后连最终冻结和测试都跑不起来。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Part 2 -->
+  <section id="part2">
+    <div class="section-head">
+      <span class="step-num">PART 2</span>
+      <h2>为什么常规方案不行？（Why Not Naive）</h2>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="showCompare('fences', this)">Why 1：为什么 6 个版本/栅栏字段不能合并成一个 version？</button>
+      <button class="tab-btn" onclick="showCompare('slots', this)">Why 2：为什么用 |active ∪ uncertain| 隔离单工作区，且不盲切节点？</button>
+      <button class="tab-btn" onclick="showCompare('quota', this)">Why 3：512 MiB 配额为什么分轻重准入 + 256 MiB 冻结保底池？</button>
+    </div>
+    <div id="compare-content" class="compare-box"></div>
+  </section>
+
+  <!-- Part 3 -->
+  <section id="part3">
+    <div class="section-head">
+      <span class="step-num">PART 3</span>
+      <h2>6 大栅栏并发冲突靶场、512 MiB 分区与 One Dark 源码</h2>
+    </div>
+
+    <!-- Interactive Component 1: 6-Field Concurrency Conflict Shooting Range -->
+    <div class="whiteboard">
+      <div class="wb-hint">互动靶场 1：点击下方 6 种真实线上并发冲突场景，看是哪个独立字段在哪一层精准拦截</div>
+      <div class="node-grid-6">
+        <button class="node-btn active" onclick="inspectFence('generation', this)">
+          <span class="node-idx">场景 1</span>
+          <h4>双标签页抢写</h4>
+          <p><code>generation</code> / 页面凭证</p>
+        </button>
+        <button class="node-btn" onclick="inspectFence('revision', this)">
+          <span class="node-idx">场景 2</span>
+          <h4>AI 与手动撞代码</h4>
+          <p><code>revision</code> 乐观锁</p>
+        </button>
+        <button class="node-btn" onclick="inspectFence('gateEpoch', this)">
+          <span class="node-idx">场景 3</span>
+          <h4>暂停后迟到写 RPC</h4>
+          <p><code>gateEpoch</code> 写闸门</p>
+        </button>
+        <button class="node-btn" onclick="inspectFence('hostEpoch', this)">
+          <span class="node-idx">场景 4</span>
+          <h4>Go 重启旧回调</h4>
+          <p><code>hostEpoch</code> 宿主代次</p>
+        </button>
+        <button class="node-btn" onclick="inspectFence('stateVersion', this)">
+          <span class="node-idx">场景 5</span>
+          <h4>迟到 SSE 倒退 UI</h4>
+          <p><code>stateVersion</code> 投影序</p>
+        </button>
+        <button class="node-btn" onclick="inspectFence('meterEpoch', this)">
+          <span class="node-idx">场景 6</span>
+          <h4>乱序容量快照</h4>
+          <p><code>meterEpoch</code> 计量代次</p>
+        </button>
+      </div>
+      <div id="fence-inspector" class="inspector"></div>
+    </div>
+
+    <!-- Interactive Component 2: 512 MiB Quota Split & Go CAS Pipeline -->
+    <div class="grid-2" style="margin-bottom: 18px;">
+      <div class="panel">
+        <h3>512 MiB 单场存储预算分区（ADR-0006 v2）</h3>
+        <p>Java PG 记录 + Go 磁盘文件/日志/dev-cache 共享同一逻辑账本：</p>
+        <div class="sim-bar-wrap">
+          <div class="sim-seg seg-dev-pool" style="width:40%;">开发池低水位 (&lt;80%)</div>
+          <div class="sim-seg seg-res" style="width:10%;">校准区</div>
+          <div class="sim-seg seg-reserve-pool" style="width:50%;">256 MiB 结束冻结 + 3×56 MiB 最终验收保底池</div>
+        </div>
+        <ul style="margin:8px 0 0;padding-left:18px;font-size:13.5px;color:var(--muted);">
+          <li><strong>轻准入（<code>admitLight</code>）</strong>：对话、审批、只读工具、凭证操作直接用 PG 缓存的最近 Go 快照 + 增量预留，<strong>0 次跨进程扫盘</strong>。</li>
+          <li><strong>高水位校准与重准入（<code>admitHeavy</code>）</strong>：预估达 <strong>80%</strong> 高水位触发 <code>CalibrationRequired</code> 回滚重测；或准备/测试/PTY 重盘操作直接实测 <code>MeasureExerciseStorage()</code>；超额时先触发 GC 回收再重试一次。</li>
+        </ul>
+      </div>
+
+      <div class="panel">
+        <h3>Go 不可变 CAS 原子提交流水线（<code>mutation_linux.go</code>）</h3>
+        <div class="sm-strip" style="margin-top:10px;">
+          <span class="sm-node active">1. 工作区细粒度锁</span>
+          <span class="sm-arrow">→</span>
+          <span class="sm-node active">2. 幂等/终端/Gate/Revision</span>
+          <span class="sm-arrow">→</span>
+          <span class="sm-node active">3. blobs/&lt;sha256&gt;</span>
+          <span class="sm-arrow">→</span>
+          <span class="sm-node active">4. stage-* manifest</span>
+          <span class="sm-arrow">→</span>
+          <span class="sm-node active">5. fsync + rename commit-*</span>
+        </div>
+        <p style="margin-top:10px;font-size:13.5px;">
+          <strong>为什么不用嵌入式 SQLite？</strong> 工作区提交必须与 <code>blobs/</code> 在同一 Linux 文件系统靠目录级 <code>rename(stage-* → commit-*)</code> 达成原子可见，彻底杜绝「DB 写了但文件半成品」的双状态分裂；零内容变化时只写回执不递增 <code>revision</code>。
+        </p>
+      </div>
+    </div>
+
+    <!-- One Dark Source Cards (2x2) -->
+    <div class="grid-2" style="margin-bottom: 16px;">
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>mutation_linux.go · L51-L82</span>
+          <span class="code-tag">Go 写入四重关卡（幂等 → PTY → Gate → Revision）</span>
+        </div>
+<pre><code><span class="tok-cm">// 1. 幂等回执：同 RequestId 异载荷立即拒绝，同载荷校验树后返回原回执</span>
+<span class="tok-kw">if</span> receipt := r.Mutations[request.RequestId]; receipt <span class="tok-op">!=</span> <span class="tok-kw">nil</span> {
+    <span class="tok-kw">if</span> receipt.Fingerprint <span class="tok-op">!=</span> fingerprint { <span class="tok-kw">return nil</span>, status.<span class="tok-fn">Error</span>(codes.AlreadyExists, <span class="tok-str">"request payload changed"</span>) }
+    <span class="tok-kw">return</span> receipt, <span class="tok-kw">nil</span>
+}
+<span class="tok-cm">// 2. 终端互斥：活跃 Dev PTY 占用期间拒绝编辑器/AI 静默覆盖</span>
+<span class="tok-hl"><span class="tok-kw">if</span> s.executor <span class="tok-op">!=</span> <span class="tok-kw">nil</span> <span class="tok-op">&amp;&amp;</span> s.executor.<span class="tok-fn">TerminalBusy</span>(ctx, request.WorkspaceInstanceId, publishingExecution) {</span>
+    <span class="tok-kw">return nil</span>, status.<span class="tok-fn">Error</span>(codes.ResourceExhausted, <span class="tok-str">"terminal owns workspace"</span>)
+}
+<span class="tok-cm">// 3. 写闸门栅栏：必须 OPEN 且 Epoch 严格匹配，拦截暂停/交卷后的迟到写 RPC</span>
+<span class="tok-hl"><span class="tok-kw">if</span> <span class="tok-fn">len</span>(gates) <span class="tok-op">==</span> <span class="tok-num">0</span> <span class="tok-op">||</span> gates[<span class="tok-fn">len</span>(gates)-<span class="tok-num">1</span>].State <span class="tok-op">!=</span> <span class="tok-str">"OPEN"</span> <span class="tok-op">||</span> gates[<span class="tok-fn">len</span>(gates)-<span class="tok-num">1</span>].Epoch <span class="tok-op">!=</span> request.GateEpoch {</span>
+    <span class="tok-kw">return nil</span>, status.<span class="tok-fn">Error</span>(codes.FailedPrecondition, <span class="tok-str">"write gate is not active"</span>)
+}
+<span class="tok-cm">// 4. 授权期限 + 内容乐观锁基线</span>
+<span class="tok-kw">if</span> r.Snapshot.Revision <span class="tok-op">!=</span> request.ExpectedRevision {
+    <span class="tok-kw">return nil</span>, status.<span class="tok-fn">Error</span>(codes.Aborted, <span class="tok-str">"revision conflict"</span>)
+}</code></pre>
+      </div>
+
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>slots_linux.go · L27-L35 &amp; L82-L97</span>
+          <span class="code-tag">|active ∪ uncertain| 风险槽按工作区隔离</span>
+        </div>
+<pre><code><span class="tok-cm">// 槽位容量严格按 active 与 uncertain 的并集核算，未确认执行占 1 槽但不锁全节点</span>
+<span class="tok-kw">func</span> (r <span class="tok-op">*</span><span class="tok-type">Runner</span>) <span class="tok-fn">occupiedSlotsLocked</span>() <span class="tok-type">int</span> {
+    n := <span class="tok-fn">len</span>(r.active)
+    <span class="tok-kw">for</span> id := <span class="tok-kw">range</span> r.uncertain {
+<span class="tok-hl">        <span class="tok-kw">if</span> _, live := r.active[id]; !live { n++ }</span>
+    }
+    <span class="tok-kw">return</span> n
+}
+
+<span class="tok-cm">// 工作区级与演练级排他：仅阻断受损工作区/演练，放行同节点其他健康演练</span>
+<span class="tok-kw">func</span> (r <span class="tok-op">*</span><span class="tok-type">Runner</span>) <span class="tok-fn">capacityBusy</span>(input <span class="tok-type">Input</span>) <span class="tok-type">bool</span> {
+    <span class="tok-kw">if</span> r.<span class="tok-fn">occupiedSlotsLocked</span>() <span class="tok-op">&gt;=</span> r.concurrency { <span class="tok-kw">return true</span> }
+    <span class="tok-kw">for</span> _, cur := <span class="tok-kw">range</span> r.active {
+        <span class="tok-kw">if</span> cur.WorkspaceID <span class="tok-op">==</span> input.WorkspaceID <span class="tok-op">||</span> cur.ExerciseID <span class="tok-op">==</span> input.ExerciseID { <span class="tok-kw">return true</span> }
+    }
+<span class="tok-hl">    <span class="tok-kw">for</span> _, slot := <span class="tok-kw">range</span> r.uncertain {</span>
+        <span class="tok-kw">if</span> slot.WorkspaceID <span class="tok-op">==</span> input.WorkspaceID <span class="tok-op">||</span> slot.ExerciseID <span class="tok-op">==</span> input.ExerciseID { <span class="tok-kw">return true</span> }
+    }
+    <span class="tok-kw">return false</span>
+}</code></pre>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>gate_linux.go · L52-L66</span>
+          <span class="code-tag">CloseGate 持久推进 Epoch + 静默终端屏障</span>
+        </div>
+<pre><code><span class="tok-cm">// CloseGate 与文件发布串行化，先持久推进 Epoch+1 写盘，再等待该工作区终端强杀静默</span>
+<span class="tok-kw">if</span> current <span class="tok-op">!=</span> request.ExpectedEpoch {
+    <span class="tok-kw">return nil</span>, status.<span class="tok-fn">Error</span>(codes.FailedPrecondition, <span class="tok-str">"gate epoch conflict"</span>)
+}
+gate := <span class="tok-op">&amp;</span>rpc.<span class="tok-type">GateResponse</span>{
+    WorkspaceInstanceId: request.WorkspaceInstanceId,
+    TransitionId: request.TransitionId,
+<span class="tok-hl">    Epoch: current + <span class="tok-num">1</span>, State: <span class="tok-str">"CLOSED"</span>,</span>
+}
+<span class="tok-kw">if</span> err = <span class="tok-fn">publishGate</span>(ctx, fd, gate); err <span class="tok-op">!=</span> <span class="tok-kw">nil</span> { <span class="tok-kw">return nil</span>, <span class="tok-fn">storageError</span>(err) }
+<span class="tok-hl"><span class="tok-kw">if</span> err := s.<span class="tok-fn">quiesceTerminals</span>(ctx, request.WorkspaceInstanceId); err <span class="tok-op">!=</span> <span class="tok-kw">nil</span> { <span class="tok-kw">return nil</span>, err }</span>
+<span class="tok-kw">return</span> gate, <span class="tok-kw">nil</span></code></pre>
+      </div>
+
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>StorageCapacityService.java · L39-L52</span>
+          <span class="code-tag">事务外计量 + 轻重准入分流 + 超额 GC 重试</span>
+        </div>
+<pre><code><span class="tok-cm">// 计量与 GC 全部在 DB 事务外执行；仅准入事务失败时回滚重试</span>
+<span class="tok-kw">private</span> &lt;<span class="tok-type">T</span>&gt; <span class="tok-type">T</span> <span class="tok-fn">admit</span>(<span class="tok-type">String</span> session, <span class="tok-type">String</span> exercise, <span class="tok-type">Set</span>&lt;<span class="tok-type">String</span>&gt; protectedHistory,
+                    <span class="tok-type">Function</span>&lt;<span class="tok-type">StorageMeasurement</span>, <span class="tok-type">T</span>&gt; acceptance, <span class="tok-kw">boolean</span> heavy) {
+<span class="tok-hl">    <span class="tok-kw">var</span> cached = heavy ? <span class="tok-kw">null</span> : store.<span class="tok-fn">cachedMeasurement</span>(session, exercise);</span>
+    <span class="tok-kw">if</span> (cached <span class="tok-op">!=</span> <span class="tok-kw">null</span>) {
+        <span class="tok-kw">try</span> { <span class="tok-kw">return</span> acceptance.<span class="tok-fn">apply</span>(cached); }
+        <span class="tok-kw">catch</span> (<span class="tok-type">StorageCapacityStore.CalibrationRequired</span> retry) { <span class="tok-cm">/* 高水位触发回滚并走实测 */</span> }
+    }
+    <span class="tok-kw">try</span> { <span class="tok-kw">return</span> acceptance.<span class="tok-fn">apply</span>(<span class="tok-fn">measure</span>(session, exercise)); }
+    <span class="tok-kw">catch</span> (<span class="tok-type">BusinessException</span> failure) {
+        <span class="tok-kw">if</span> (failure.<span class="tok-fn">errorCode</span>() <span class="tok-op">!=</span> <span class="tok-type">WorkspaceErrorCode</span>.<span class="tok-num">STORAGE_BUDGET_EXCEEDED</span>) <span class="tok-kw">throw</span> failure;
+<span class="tok-hl">        maintenance.<span class="tok-fn">collectForAdmission</span>(exercise, protectedIds); <span class="tok-cm">// 保护当前历史项，回收旧证据后重测</span></span>
+        <span class="tok-kw">return</span> acceptance.<span class="tok-fn">apply</span>(<span class="tok-fn">measure</span>(session, exercise));
+    }
+}</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Part 4 -->
+  <section id="part4">
+    <div class="section-head">
+      <span class="step-num">PART 4</span>
+      <h2>代价、权衡与 Anti-Goals</h2>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width: 24%;">设计决策</th><th style="width: 38%;">我们做到的事实</th><th style="width: 38%;">坦诚承认的代价与边界</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>CAS Blob + Manifest 原子提交</strong></td>
+          <td>相同文件内容去重复用，目录级 <code>rename</code> 保证原子可见且无双状态分裂。</td>
+          <td><strong>不是 O(1) 增量写入</strong>：Go 仍需做整树完整性校验与重写 <code>manifest.json</code>，随历史回执增多成本呈线性增长。</td>
+        </tr>
+        <tr>
+          <td><strong>512 MiB 逻辑预算账本</strong></td>
+          <td>低水位 0 次扫盘、为最终冻结和验收硬预留 256 MiB 保底池。</td>
+          <td><strong>不是底层文件系统硬配额</strong>：dev-cache 与运行目录是周期性监测（<code>min(WorkMiB,128MiB)</code> / 20k 条目），并非 XFS project quota。</td>
+        </tr>
+        <tr>
+          <td><strong>演练与多 Go 节点卷亲和绑定</strong></td>
+          <td>通过 <code>.storage-id</code> 防重启到空白卷；健康首派 0 次全量 <code>ListExecutions</code>。</td>
+          <td><strong>绑定的 Go 节点失联绝不盲切新节点重跑</strong>：避免从另一节点误判 <code>NotFound</code> 导致双份物理副作用；旧演练显式报不可用。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- Part 5 -->
+  <section id="part5">
+    <div class="section-head">
+      <span class="step-num">PART 5</span>
+      <h2>面试官高阶追问自测（默认折叠答案，防剧透）</h2>
+    </div>
+    <div class="grill-list">
+      <div class="grill-card">
+        <div class="grill-q-head">
+          <span class="grill-badge">Q3.1</span>
+          <h3>为什么 6 个版本/栅栏字段不能合并？暂停后迟到写 RPC 怎么拦截？</h3>
+        </div>
+        <div class="grill-prompt">
+          面试官问：「我看到你们代码里有 <code>revision</code>、<code>generation</code>、<code>gateEpoch</code>、<code>hostEpoch</code>、<code>stateVersion</code>、<code>meterEpoch</code> 整整 6 个类似版本号的字段，<strong>是不是过度设计？为什么不能合并成一个全局 <code>version</code>？</strong> 举两个具体场景说明：用户开了两个标签页同时点保存，以及用户点暂停后网络里有一个早先发出的写 RPC 迟到了，分别是哪一层、靠哪个字段拦住的？」
+        </div>
+        <details class="grill-reveal">
+          <summary>先自己口述 60 秒，再展开核对排雷点与高分骨架</summary>
+          <div class="reveal-body">
+            <div class="pitfall-box">
+              <h4>高频翻车坑（千万别这么答）</h4>
+              <ul>
+                <li>别说「合在一起只是冲突率高一点」——它们<strong>所属方不同（Java vs Go）、生命周期不同、要解决的并发语义完全正交</strong>，合并会直接导致安全漏洞！</li>
+                <li>比如仅靠 <code>revision</code> 根本拦不住暂停后的迟到写 RPC（因为暂停本身没改文件内容，<code>revision</code> 没变！）。</li>
+              </ul>
+            </div>
+            <div class="answer-box">
+              <h4>高分直答骨架</h4>
+              <ul>
+                <li><strong>为什么不能合并</strong>：6 个字段分属三类正交问题——<strong>授权边界</strong>（<code>generation</code> 管多标签页写权、<code>gateEpoch</code> 管工作区开关门、<code>hostEpoch</code> 管 Go 重启代次）、<strong>内容基线</strong>（<code>revision</code> 仅代码真变化才递增）、<strong>顺序投影</strong>（<code>stateVersion</code> 防 UI 乱序回退、<code>meterEpoch</code> 防存储快照乱序拉低账本）。</li>
+                <li><strong>双标签页同时保存</strong>：在 Java 准入层被 <code>X-Operation-Credential</code> / <code>generation</code> 拦截——新标签页接管后旧凭证立刻作废；即便同页并发也会在 Go 被 <code>ExpectedRevision</code> 拦截。</li>
+                <li><strong>暂停后迟到写 RPC</strong>：暂停不改代码所以 <code>revision</code> 没变，但 Java 触发 Go <code>CloseGate</code> 把磁盘闸门推进为 <code>CLOSED</code> 且 <code>Epoch+1</code>；迟到 RPC 带着旧 <code>gateEpoch</code> 到达 <code>mutation_linux.go:71</code> 时直接 <code>FailedPrecondition</code> 拒绝。</li>
+              </ul>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="grill-card">
+        <div class="grill-q-head">
+          <span class="grill-badge">Q3.2</span>
+          <h3>Go 风险槽隔离（无容器 ID 查不到怎么办）+ 512 MiB 配额性能权衡</h3>
+        </div>
+        <div class="grill-prompt">
+          面试官继续追问：「两个硬核问题：第一，如果某个演练在 Go 里创建 Docker 容器时超时，此时<strong>没有拿到 ContainerID，去 Docker 里也查不到（<code>NotFound</code>）</strong>，你们为什么既不能直接解锁重跑、也不能把整台 Go 节点设成 <code>blocked=true</code> 停收？第二，512 MiB 配额跨 PG 和 Go 磁盘，<strong>为什么不做成每次写操作都去扫盘计量？如果缓存快照不准怎么防止写爆 512 MiB？</strong>」
+        </div>
+        <details class="grill-reveal">
+          <summary>先自己口述 60 秒，再展开核对排雷点与高分骨架</summary>
+          <div class="reveal-body">
+            <div class="pitfall-box">
+              <h4>高频翻车坑（千万别这么答）</h4>
+              <ul>
+                <li>别说「Docker 查不到就说明没创建成功，可以释放槽位重试」——Create 请求可能还在 Docker Daemon 队列里，迟到创建出来会并发脏写或泄漏孤儿容器。</li>
+                <li>别说「遇到异常就把整台 Go 节点摘除，把演练切到别的 Go 节点跑」——单工作区异常不应连坐全节点，且演练与本地卷亲和，绝不盲切新节点。</li>
+              </ul>
+            </div>
+            <div class="answer-box">
+              <h4>高分直答骨架</h4>
+              <ul>
+                <li><strong>风险槽隔离（<code>slots_linux.go</code>）</strong>：无 ID 的 <code>NotFound</code> 不能证明 Create 没发生，必须记入 <code>r.uncertain</code>，容量按 <code>|active ∪ uncertain|</code> 核算仅占 1 槽，且 <code>capacityBusy</code> 只排他阻断该 <code>WorkspaceID/ExerciseID</code>，放行同节点其他健康演练，直至孤儿回收确认清理后才释放；只有未知归属孤儿、坏记录或写注册表失败（<code>registryFault</code>）才停收整节点。</li>
+                <li><strong>512 MiB 轻重分流（<code>StorageCapacityService</code>）</strong>：512 MiB 中 <strong>256 MiB 硬预留给结束冻结与 3 次最终验收</strong>；轻交互走 <code>admitLight</code>（PG 缓存快照 + 增量预留，0 次扫盘），一旦触达 <strong>80% 高水位</strong> 抛 <code>CalibrationRequired</code> 回滚事务，在事务外调 Go 实测并用带 <code>meterEpoch</code> 的快照校准；重盘操作走 <code>admitHeavy</code> 直接实测，超额先 GC 回收再重试。</li>
+              </ul>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <div class="terminal-cta">
+    <div>
+      <h3>Stage 3 完毕 → 回终端开考，或进入最后一站 Stage 4</h3>
+      <p>可以回终端答 Q3.1 / Q3.2 过关，或继续看 Stage 4（模型安全与平台面试官隔离）。</p>
+    </div>
+    <div class="cta-actions">
+      <span class="prompt-chip">终端随时可考：回复「考我 Stage 3」</span>
+      <a class="next-btn" href="./stage-4-security-interviewer.html">进入 Stage 4 →</a>
+    </div>
+  </div>
+</main>
+
+<script>
+  const compares = {
+    fences: {
+      naiveTitle: '直觉方案：所有状态合并成一个全局 version 字段做乐观锁',
+      naivePoints: [
+        '<strong>暂停挡不住迟到写</strong>：暂停演练并未修改代码内容，若复用内容版本号，迟到的旧写 RPC 仍能通过校验写坏已冻结的工作区。',
+        '<strong>UI 轮询与物理文件互相污染</strong>：发一条聊天或容量快照更新都递增同一 <code>version</code>，会导致前端编辑器无缘无故报代码冲突。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：6 个职责严格正交的版本/栅栏字段',
+      chosenPoints: [
+        '<strong>授权三栅栏</strong>：<code>generation</code>（多标签页写权）、<code>gateEpoch</code>（工作区开关门）、<code>hostEpoch</code>（Go 宿主重启代次）。',
+        '<strong>内容与顺序三标尺</strong>：<code>revision</code>（仅物理文件内容变才增）、<code>stateVersion</code>（UI 投影单调序）、<code>meterEpoch</code>（存储快照单调代次）。'
+      ]
+    },
+    slots: {
+      naiveTitle: '直觉方案：异常直接全节点 blocked=true，或切到另一台 Go 重跑',
+      naivePoints: [
+        '<strong>故障半径放大</strong>：单个演练的容器异常或清理卡顿导致整节点停收，同机其他健康候选人全部无法跑测试。',
+        '<strong>盲切节点造成脑裂</strong>：旧节点失联但容器可能还在跑，切到新节点看到 <code>NotFound</code> 就以为没跑过而重跑，直接破坏唯一物理真相。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：|active ∪ uncertain| 风险槽隔离 + 持久卷亲和',
+      chosenPoints: [
+        '<strong>工作区级精准隔离</strong>：有归属的未确认执行仅占 <code>r.uncertain</code> 1 个槽位并隔离该工作区/演练，同节点健康任务与并发恢复（<code>RecoverMonitored</code>）不受阻断。',
+        '<strong>卷身份校验与免全盘首派</strong>：健康首派直接读绑定节点 <code>NodeStatus.hostEpoch</code>（0 次 <code>ListExecutions</code>），<code>.storage-id</code> 防重启挂错空白卷。'
+      ]
+    },
+    quota: {
+      naiveTitle: '直觉方案：每次读写都调 Go 扫盘，且 512 MiB 全部放给开发用',
+      naivePoints: [
+        '<strong>磁盘 IO 雪崩</strong>：高频轻交互（对话、审批、只读工具、切页）每次跨进程递归扫描工作区目录，并发上来瞬间打爆磁盘与 gRPC。',
+        '<strong>交卷死锁</strong>：开发阶段把 512 MiB 用光，点击交卷时连冻结文件和跑最终权威测试的空间都没有。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：256 MiB 保底池 + 轻重准入分流（ADR-0006 v2）',
+      chosenPoints: [
+        '<strong>硬预留保底</strong>：512 MiB 中固定留 256 MiB 给冻结 + 至多 3 次最终验收（每次 56 MiB），开发最多用前 256 MiB。',
+        '<strong>低水位 0 扫盘</strong>：轻交互走 <code>admitLight</code> 复用缓存快照，仅触达 80% 高水位或重盘操作（准备/测试/PTY）才在事务外实测并带 <code>meterEpoch</code> 结算。'
+      ]
+    }
+  };
+
+  function showCompare(key, btn) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    const d = compares[key];
+    document.getElementById('compare-content').innerHTML =
+      '<div class="naive-col"><h4>' + d.naiveTitle + '</h4><ul>' + d.naivePoints.map(p => '<li>' + p + '</li>').join('') + '</ul></div>' +
+      '<div class="chosen-col"><h4>' + d.chosenTitle + '</h4><ul>' + d.chosenPoints.map(p => '<li>' + p + '</li>').join('') + '</ul></div>';
+  }
+
+  const fences = {
+    generation: {
+      field: 'X-Operation-Credential / generation',
+      owner: 'Java 页面控制权层（WorkspaceWriteService）',
+      attack: '同一候选人开了两个浏览器标签页 A 和 B，两页同时点保存或点 Copilot 审批，互相静默覆盖代码。',
+      defense: [
+        '浏览器只在内存持有当前页面写凭证，同一时刻仅一个标签页拥有写权。',
+        '标签页 B 点击「接管」递增 <code>generation</code>，旧凭证立即失效（但不打断后台已派发任务）；空间耗尽无法普通接管时走 <code>ADR-0007</code> 安全通道停止/交卷。'
+      ]
+    },
+    revision: {
+      field: 'revision + contentSha256',
+      owner: 'Go 物理工作区（mutation_linux.go）',
+      attack: '候选人手动保存代码的同时，Copilot 提案或 Bash 同步也基于旧版本往同一个工作区提交更改。',
+      defense: [
+        '只有 Go 物理文件内容或结构真实改变才递增 <code>revision</code>（零变更写入只返回回执不递增）。',
+        '所有写操作在 Go 工作区锁内校验 <code>r.Snapshot.Revision == request.ExpectedRevision</code>，不匹配直接 <code>codes.Aborted</code>；同时返回文件级 <code>contentSha256</code> 支撑前端消解伪冲突与 Copilot 读前写校验。'
+      ]
+    },
+    gateEpoch: {
+      field: 'gateEpoch',
+      owner: 'Java ↔ Go 写闸门协议（gate_linux.go）',
+      attack: '用户点击「暂停」或「交卷」，但网络里有一个 2 秒前发出的保存/AI 写 RPC 迟到到达 Go 节点。',
+      defense: [
+        '暂停/交卷时 Java 通知 Go 执行 <code>CloseGate</code>，在磁盘持久写入 <code>CLOSED</code> 且 <code>Epoch + 1</code>，并静默强杀活跃 PTY 终端。',
+        '迟到写 RPC 携带旧 <code>gateEpoch</code> 撞上 <code>mutation_linux.go:71</code>，立即 <code>FailedPrecondition</code> 拒绝，绝不污染已暂停或已冻结代码。'
+      ]
+    },
+    hostEpoch: {
+      field: 'hostEpoch',
+      owner: 'Java ↔ Go 执行宿主代次（node_linux.go / TestTaskCoordinator）',
+      attack: 'Go 执行节点意外重启，重启前旧进程发出的迟到状态回调或旧执行结果晚到 Java，企图覆写新状态。',
+      defense: [
+        'Go 节点每次启动都会单调递增持久 <code>hostEpoch</code> 并通过 <code>NodeStatus</code> 上报。',
+        '健康首派直接读绑定节点 <code>NodeStatus.hostEpoch</code>（免全盘 <code>ListExecutions</code>），Java 与 Go 双向核对 <code>hostEpoch</code>，旧宿主实例的任何迟到回调直接丢弃。'
+      ]
+    },
+    stateVersion: {
+      field: 'stateVersion',
+      owner: 'Java 业务层快照序（ExerciseService）',
+      attack: '前端同时有 REST 轮询和 SSE 推送，一个网络较慢的旧响应晚到，把页面状态从 <code>PAUSED</code> 回退成 <code>ACTIVE</code>。',
+      defense: [
+        'Java 演练/任务每次业务状态变更单调递增 <code>stateVersion</code>。',
+        '前端严格按 <code>stateVersion</code> 单调合并快照，低于当前已渲染版本号的迟到响应直接丢弃，绝不倒退 UI。'
+      ]
+    },
+    meterEpoch: {
+      field: 'meterEpoch',
+      owner: 'Java ↔ Go 存储计量代次（StorageCapacityService）',
+      attack: '并发触发两次 Go 磁盘计量，较早采集的偏小旧快照晚于新快照返回 Java，把 512 MiB 已用账本拉低导致超配。',
+      defense: [
+        'Go 每次计量与回收附带单调递增的 <code>meterEpoch</code> 与序号。',
+        'Java <code>StorageCapacityStore.reconcile</code> 拒绝旧代次乱序快照覆盖，保证 512 MiB 配额账本永不被陈旧数据拉低。'
+      ]
+    }
+  };
+
+  function inspectFence(key, el) {
+    document.querySelectorAll('.node-grid-6 .node-btn').forEach(n => n.classList.remove('active'));
+    if (el) el.classList.add('active');
+    const f = fences[key];
+    document.getElementById('fence-inspector').innerHTML =
+      '<div><h4><span class="not-owns-lbl">并发冲突场景</span> · <code>' + f.field + '</code></h4>' +
+      '<p style="color:var(--muted);font-size:13.8px;margin:0 0 10px;">' + f.attack + '</p>' +
+      '<div style="font-size:12.5px;color:var(--od-cyan);">所属防线：' + f.owner + '</div></div>' +
+      '<div><h4><span class="owns-lbl">精准拦截机制</span></h4><ul>' + f.defense.map(d => '<li>' + d + '</li>').join('') + '</ul></div>';
+  }
+
+  showCompare('fences', document.querySelector('.tab-btn'));
+  inspectFence('generation', document.querySelector('.node-grid-6 .node-btn'));
+</script>
+</body>
+</html>

@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stage 2 · 异步可靠性、防重计费与任务族预算 | CodeCraft-AI</title>
+<link rel="stylesheet" href="./stage-theme.css" />
+</head>
+<body class="theme-s2">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <nav class="stage-nav">
+      <a class="stage-link" href="./index.html">总览</a>
+      <a class="stage-link" href="./stage-0-backbone.html">S0 全局主干</a>
+      <a class="stage-link" href="./stage-1-copilot-loop.html">S1 Copilot Loop</a>
+      <a class="stage-link current" href="./stage-2-async-budget.html">S2 异步与预算</a>
+      <a class="stage-link" href="./stage-3-concurrency-sandbox.html">S3 并发与沙箱</a>
+      <a class="stage-link" href="./stage-4-security-interviewer.html">S4 安全与面试官</a>
+    </nav>
+    <div class="part-links">
+      <a href="#part1">1. 痛点事故</a>
+      <a href="#part2">2. Why Not</a>
+      <a href="#part3">3. 模拟器与源码</a>
+      <a href="#part4">4. 代价边界</a>
+      <a href="#part5">5. 高阶追问</a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div class="hero">
+    <div>
+      <span class="hero-kicker">STAGE 2 / 5 · OUTBOX &amp; FAMILY BUDGET</span>
+      <h1>异步可靠性、防重计费与任务族预算</h1>
+      <p>
+        跨数据库、消息队列与外部大模型供应商时，最大的陷阱不是“发不出去”，而是<strong>“发出去之后失联了（未知副作用）”</strong>。本阶段拆解 Transactional Outbox 分级可靠投递，以及 <code>copilot_family_budget</code> 守恒账本如何把模型费用和死循环死死关进笼子里。
+      </p>
+    </div>
+    <div class="smart-box">
+      <h2>本阶段 SMART 验收目标（10~15 min）</h2>
+      <ul class="smart-list">
+        <li><strong>S（具体）</strong>：吃透「Outbox 分级投递 + 5s 暂缓不计失败」与「家族守恒账本 + <code>UNKNOWN_OCCUPIED</code> 不重发」。</li>
+        <li><strong>M（可衡量）</strong>：能在终端脱稿回答 2 道异步防重与预算熔断追问。</li>
+        <li><strong>R（关联）</strong>：衔接 Stage 1 的 Loop 调度，铺垫 Stage 3 的跨端对账。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Part 1 -->
+  <section id="part1">
+    <div class="section-head">
+      <span class="step-num">PART 1</span>
+      <h2>如果不做 Outbox 与家族预算守恒，会发生什么事故？</h2>
+    </div>
+    <div class="grid-3">
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 1 · 漏任务与误杀毒消息</span>
+        <h3>DB 落库后发 MQ 丢包，或正常排队被打入死信</h3>
+        <p>事务提交后直接调用 RabbitMQ，一旦网络抖动或进程崩溃，测试/评测任务永久卡死在 <code>QUEUED</code>；反过来若把「暂时没槽位需要延后 5 秒」当成普通异常累计失败，5 次后健康任务就被打入 <code>DEAD</code>。</p>
+      </div>
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 2 · 未知超时双倍扣费</span>
+        <h3>LLM 响应超时后自动重试，账单瞬间穿透</h3>
+        <p>调用外部大模型网关在读取尾包时网络断开，供应商侧其实已经算完并扣费。若消费者或恢复扫描盲目自动重发，一次提问被扣两三次昂贵推理费。</p>
+      </div>
+      <div class="panel risk-card">
+        <span class="risk-tag">事故 3 · 家族失控与 A/B 空转</span>
+        <h3>3 个子任务 + 摘要绕过限额，A/B 交替工具死循环</h3>
+        <p>主任务派生 3 个 <code>EXPLORE</code> 子任务、再加上自动摘要和格式修复，如果各自独立计数，单次提问能瞬间打穿配额；若只比对相邻上一次工具签名，模型交替读文件 A 和 B 就能无限绕过空转检测。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Part 2 -->
+  <section id="part2">
+    <div class="section-head">
+      <span class="step-num">PART 2</span>
+      <h2>为什么常规方案不行？（Why Not Naive）</h2>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="showCompare('outbox', this)">Why 1：为什么用 V63 触发器 + Outbox，不直接发 MQ？</button>
+      <button class="tab-btn" onclick="showCompare('budget', this)">Why 2：为什么预算必须派发前预留，超时标 UNKNOWN 锁死？</button>
+      <button class="tab-btn" onclick="showCompare('fair', this)">Why 3：为什么用 4 轮滑动签名窗口 + 安全点让出？</button>
+    </div>
+    <div id="compare-content" class="compare-box"></div>
+  </section>
+
+  <!-- Part 3 -->
+  <section id="part3">
+    <div class="section-head">
+      <span class="step-num">PART 3</span>
+      <h2>预算守恒模拟器、Outbox 状态机与 One Dark 源码</h2>
+    </div>
+
+    <!-- Interactive Simulator 1: Family Budget Conservation -->
+    <div class="whiteboard">
+      <div class="wb-hint">互动模拟器 1：点击下方按钮体验 CopilotFamilyBudget 守恒方程（总额 = 12 次模型调用）</div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px;">
+        <div style="font-family:var(--mono);font-size:14px;color:var(--ink);">
+          守恒恒等式：
+          <span style="color:var(--od-green);">可用(<b id="b-avail">12</b>)</span> +
+          <span style="color:var(--od-blue);">已预留(<b id="b-res">0</b>)</span> +
+          <span style="color:var(--od-purple);">已结算(<b id="b-settled">0</b>)</span> +
+          <span style="color:var(--od-red);">未知占用(<b id="b-unk">0</b>)</span>
+          == <span style="color:var(--od-yellow);">12</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);">根任务 + EXPLORE 子任务 + 自动摘要 + 格式修复 共享同一行账本</div>
+      </div>
+
+      <div class="sim-bar-wrap">
+        <div id="seg-avail" class="sim-seg seg-avail" style="width:100%;">可用 12</div>
+        <div id="seg-res" class="sim-seg seg-res" style="width:0%;"></div>
+        <div id="seg-settled" class="sim-seg seg-settled" style="width:0%;"></div>
+        <div id="seg-unk" class="sim-seg seg-unknown" style="width:0%;"></div>
+      </div>
+
+      <div class="sim-controls">
+        <button class="sim-btn" onclick="simReserve('MAIN')">+ 主任务预留 1 次 (reserveCall)</button>
+        <button class="sim-btn" onclick="simReserve('EXPLORE')">+ 子任务/摘要预留 1 次</button>
+        <button class="sim-btn ok" onclick="simClose(false)">✓ 正常返回结算 (SETTLED)</button>
+        <button class="sim-btn danger" onclick="simClose(true)">✕ 超时/断流 (UNKNOWN_OCCUPIED)</button>
+        <button class="sim-btn" onclick="simReset()">↺ 重置账本</button>
+      </div>
+      <div id="sim-log" class="sim-log">初始状态：copilot_family_budget 创建（max_model_calls=12, max_tool_steps=32, deadline=15m）。点击按钮观察 PG CTE 原子状态变迁。</div>
+    </div>
+
+    <!-- Interactive Component 2: Outbox Dual-Lane State Machine -->
+    <div class="panel" style="margin-bottom: 18px;">
+      <h3>互动白板 2：Transactional Outbox 双车道状态机（点击状态节点查看租约与重试语义）</h3>
+      <div class="sm-strip">
+        <button class="sm-node active" onclick="inspectOutbox('PENDING', this)">PENDING (同事务触发器写入)</button>
+        <span class="sm-arrow">→</span>
+        <button class="sm-node" onclick="inspectOutbox('CLAIMED', this)">CLAIMED (30s 租约)</button>
+        <span class="sm-arrow">→</span>
+        <button class="sm-node" onclick="inspectOutbox('SENT', this)">SENT (Publisher Confirm)</button>
+        <span class="sm-arrow">→</span>
+        <button class="sm-node" onclick="inspectOutbox('CONSUMING', this)">消费 5m Token 租约</button>
+        <span class="sm-arrow">→</span>
+        <button class="sm-node" onclick="inspectOutbox('DEFERRED', this)">DEFERRED (暂缓 5s)</button>
+        <span class="sm-arrow">/</span>
+        <button class="sm-node" onclick="inspectOutbox('DEAD', this)">DEAD (5次入 DLQ)</button>
+      </div>
+      <div id="outbox-detail" class="sm-detail"></div>
+    </div>
+
+    <!-- One Dark Source Cards -->
+    <div class="grid-2" style="margin-bottom: 18px;">
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>CopilotFamilyBudget.java · L17-L38</span>
+          <span class="code-tag">PG CTE 原子预留与 UNKNOWN 永久锁额</span>
+        </div>
+<pre><code><span class="tok-ann">@Insert</span>(<span class="tok-str">"""
+  WITH admitted AS (
+    UPDATE copilot_family_budget
+       SET reserved_model_calls = reserved_model_calls + 1
+     WHERE root_task_id = (SELECT root_task_id FROM copilot_task WHERE id=#{task}::uuid)
+       AND deadline_at &gt; #{now}
+<span class="tok-hl">       AND reserved_model_calls + settled_model_calls + unknown_model_calls &lt; max_model_calls</span>
+     RETURNING root_task_id)
+  INSERT INTO copilot_budget_charge(charge_id,root_task_id,task_id,kind,state,created_at)
+  SELECT #{charge}::uuid, root_task_id, #{task}::uuid, #{kind}, 'RESERVED', #{now}
+  FROM admitted
+  """</span>)
+<span class="tok-kw">int</span> <span class="tok-fn">reserveCharge</span>(<span class="tok-type">String</span> task, <span class="tok-type">String</span> charge, <span class="tok-type">String</span> kind, <span class="tok-type">Instant</span> now);
+
+<span class="tok-ann">@Update</span>(<span class="tok-str">"""
+  WITH moved AS (
+<span class="tok-hl">    UPDATE copilot_budget_charge SET state = CASE WHEN #{unknown} THEN 'UNKNOWN_OCCUPIED' ELSE 'SETTLED' END</span>
+     WHERE charge_id=#{charge}::uuid AND state='RESERVED' RETURNING root_task_id)
+  UPDATE copilot_family_budget b
+     SET reserved_model_calls = reserved_model_calls - 1,
+         settled_model_calls  = settled_model_calls + CASE WHEN #{unknown} THEN 0 ELSE 1 END,
+         unknown_model_calls  = unknown_model_calls + CASE WHEN #{unknown} THEN 1 ELSE 0 END
+    FROM moved WHERE b.root_task_id = moved.root_task_id
+  """</span>)
+<span class="tok-kw">int</span> <span class="tok-fn">closeCharge</span>(<span class="tok-type">String</span> charge, <span class="tok-kw">boolean</span> unknown, <span class="tok-type">Instant</span> now);</code></pre>
+      </div>
+
+      <div class="code-card">
+        <div class="code-header">
+          <span class="code-file"><span class="code-dots"><i></i><i></i><i></i></span>OutboxStore.java · L30-L48 &amp; OutboxRelay.java · L58-L70</span>
+          <span class="code-tag">暂缓不计毒消息 + mandatory 路由确认</span>
+        </div>
+<pre><code><span class="tok-cm">// OutboxStore：明确未派发的暂缓（如槽位忙）仅延迟 5s，failures 增量为 0！</span>
+<span class="tok-ann">@Transactional</span> <span class="tok-kw">public void</span> <span class="tok-fn">defer</span>(<span class="tok-type">OutboxEvent</span> event, <span class="tok-type">String</span> token, <span class="tok-kw">int</span> delay) {
+    <span class="tok-kw">var</span> current = repository.<span class="tok-fn">lock</span>(event.<span class="tok-fn">id</span>());
+    <span class="tok-kw">if</span> (current <span class="tok-op">==</span> <span class="tok-kw">null</span> <span class="tok-op">||</span> current.<span class="tok-fn">state</span>().<span class="tok-fn">equals</span>(<span class="tok-str">"DONE"</span>) <span class="tok-op">||</span> current.<span class="tok-fn">state</span>().<span class="tok-fn">equals</span>(<span class="tok-str">"DEAD"</span>)) <span class="tok-kw">return</span>;
+<span class="tok-hl">    <span class="tok-kw">if</span> (repository.<span class="tok-fn">release</span>(event.<span class="tok-fn">id</span>(), token, delay) <span class="tok-op">==</span> <span class="tok-num">1</span>) repository.<span class="tok-fn">outcome</span>(event.<span class="tok-fn">id</span>(), <span class="tok-str">"PENDING"</span>, <span class="tok-num">0</span>, delay);</span>
+}
+<span class="tok-cm">// 真正业务异常才累次：2/4/8/16s 指数退避，第 5 次转 DEAD 并写死信记录</span>
+<span class="tok-ann">@Transactional</span> <span class="tok-kw">public void</span> <span class="tok-fn">failed</span>(<span class="tok-type">OutboxEvent</span> event, <span class="tok-type">String</span> token) {
+    <span class="tok-kw">int</span> failures = current.<span class="tok-fn">failures</span>() + <span class="tok-num">1</span>;
+    <span class="tok-kw">if</span> (failures <span class="tok-op">&gt;=</span> <span class="tok-num">5</span>) { repository.<span class="tok-fn">finish</span>(..., <span class="tok-str">"DEAD"</span>); repository.<span class="tok-fn">dead</span>(..., failures); }
+    <span class="tok-kw">else</span> { repository.<span class="tok-fn">release</span>(..., <span class="tok-fn">retryDelay</span>(failures)); }
+}
+
+<span class="tok-cm">// OutboxRelay：必须 mandatory 路由成功且收到 Publisher Confirm 才标 SENT</span>
+template.<span class="tok-fn">setMandatory</span>(<span class="tok-kw">true</span>);
+template.<span class="tok-fn">send</span>(<span class="tok-type">RabbitTaskConfiguration</span>.<span class="tok-num">EXCHANGE</span>, routingKey, message, confirmation);
+<span class="tok-hl"><span class="tok-kw">if</span> (!confirmation.<span class="tok-fn">getFuture</span>().<span class="tok-fn">get</span>(<span class="tok-num">3</span>, <span class="tok-type">TimeUnit</span>.<span class="tok-num">SECONDS</span>).<span class="tok-fn">isAck</span>() <span class="tok-op">||</span> confirmation.<span class="tok-fn">getReturned</span>() <span class="tok-op">!=</span> <span class="tok-kw">null</span>)</span>
+    <span class="tok-kw">throw new</span> <span class="tok-type">IllegalStateException</span>(<span class="tok-str">"Broker did not durably route task"</span>);</code></pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>流式写放大治理（顺带掌握高频追问点：SSE 双通道）</h3>
+      <table style="margin-top: 10px;">
+        <thead><tr><th style="width: 22%;">通道</th><th style="width: 34%;">载体与持久化策略</th><th>解决的痛点与断线重连行为</th></tr></thead>
+        <tbody>
+          <tr><td><strong>瞬态流式预览</strong><br><code>copilot_preview</code></td><td>本地有界枢纽（每节点 128 任务 × 32 KiB）+ 可选 Redis Pub/Sub；PG 预览检查点降频至 <strong>≥2 秒一次</strong>。</td><td>彻底消除每收一个 token 就全量 <code>UPDATE</code> PG 的写放大；断线可丢分片，由后续完整预览或 PG 快照自愈。</td></tr>
+          <tr><td><strong>权威持久事件</strong><br><code>copilot_snapshot</code></td><td>PG 落库 + 事务 <code>afterCommit</code> 轻量唤醒（<code>TaskWakeupPublisher</code>），测试日志带持久 <code>cursor</code>。</td><td>消除每秒空轮询延迟；重连后先 REST 拉最新快照或带 <code>?after=</code> 游标续传，Redis 重启绝不改变任务所有权。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Part 4 -->
+  <section id="part4">
+    <div class="section-head">
+      <span class="step-num">PART 4</span>
+      <h2>代价、权衡与 Anti-Goals</h2>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width: 24%;">设计决策</th><th style="width: 38%;">换来的确定性</th><th style="width: 38%;">坦诚承认的代价与边界</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><code>UNKNOWN_OCCUPIED</code> 锁额不重发</strong></td>
+          <td>严格保证用户/平台账单绝不因重试穿透上限，账本 100% 守恒。</td>
+          <td><strong>不宣称外部供应商 Exactly-Once</strong>：网络截断时宁可牺牲这一次调用并占 1 次额度，也不冒重复扣费风险。</td>
+        </tr>
+        <tr>
+          <td><strong>Outbox 至少一次 + 持久幂等</strong></td>
+          <td>不依赖分布式事务即可实现零漏任务，默认 <code>local</code> 模式无需部署 RabbitMQ。</td>
+          <td><strong>不宣称消息队列“恰好一次”</strong>：消费者必须用 5 分钟 token 租约与业务状态机幂等吸收重复投递。</td>
+        </tr>
+        <tr>
+          <td><strong>DLQ 人工隔离不自动重放</strong></td>
+          <td>防止毒消息死循环或误把已派发任务重复执行。</td>
+          <td><strong>需运维先核对物理回执再处理</strong>；未付费派发的报告可投影为 <code>FAILED</code> 允许用户显式重试，<code>RUNNING/UNKNOWN</code> 绝不改写。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- Part 5 -->
+  <section id="part5">
+    <div class="section-head">
+      <span class="step-num">PART 5</span>
+      <h2>面试官高阶追问自测（默认折叠答案，防剧透）</h2>
+    </div>
+    <div class="grill-list">
+      <div class="grill-card">
+        <div class="grill-q-head">
+          <span class="grill-badge">Q2.1</span>
+          <h3>Outbox 防漏任务、区分暂缓与真失败、以及绝不重复扣费</h3>
+        </div>
+        <div class="grill-prompt">
+          面试官问：「你们引入了 RabbitMQ 做分级异步，<strong>如果数据库提交完但 RabbitMQ 突然抖动、或者同一条消息被重复投递了两次，你们怎么既保证不漏任务、又不把正常因槽位忙延后派发的任务 5 次打死进 DLQ，更不会导致收费的 LLM 被重复调用扣费？</strong>」
+        </div>
+        <details class="grill-reveal">
+          <summary>先自己口述 60 秒，再展开核对排雷点与高分骨架</summary>
+          <div class="reveal-body">
+            <div class="pitfall-box">
+              <h4>高频翻车坑（千万别这么答）</h4>
+              <ul>
+                <li>别说「RabbitMQ 开启事务/开启去重插件就能实现 Exactly-Once」——队列只保证 At-Least-Once，真正的幂等在 PG 消费端。</li>
+                <li>别忽略「暂缓派发 vs 业务异常」的区别——如果统一抛异常重试，测试槽位满载 20 秒就会把正常任务误杀进 DLQ。</li>
+                <li>别说「LLM 超时后由 MQ 重试一次」——超时结果未知，自动重发就是双倍扣费事故。</li>
+              </ul>
+            </div>
+            <div class="answer-box">
+              <h4>高分直答骨架</h4>
+              <ul>
+                <li><strong>不漏任务</strong>：<code>V63</code> 触发器在业务同一 PG 事务写 <code>outbox_events</code>；<code>OutboxRelay</code> 以 <code>FOR UPDATE SKIP LOCKED</code> + 30s 租约领取，事务外发 <code>mandatory=true</code> 持久消息，收到 Publisher Confirm 才标 <code>SENT</code>；<code>SENT</code> 10 分钟未消费自动重投。</li>
+                <li><strong>不误杀进 DLQ</strong>：消费者对明确未派发的 <code>OutboxDeferredException</code> 调 <code>OutboxStore.defer(..., 5s)</code>，<strong><code>failures</code> 增量为 0</strong>；只有真异常才走 <code>failed()</code>（2/4/8/16s 退避，第 5 次入 <code>DEAD</code>）。</li>
+                <li><strong>防重扣费</strong>：消息只传 UUID，消费端先拿 5 分钟 token 租约并从 PG 重读状态；模型调用严格三段式——事务内通过 <code>CopilotFamilyBudget.reserveCharge</code> 预留，超时标 <code>UNKNOWN_OCCUPIED</code> 永久占额，绝不自动重发。</li>
+              </ul>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="grill-card">
+        <div class="grill-q-head">
+          <span class="grill-badge">Q2.2</span>
+          <h3>家族共享预算、拦截 A/B 交替死循环与安全点公平调度</h3>
+        </div>
+        <div class="grill-prompt">
+          面试官继续深挖：「假设一个复杂演练里，Copilot 主任务一次性派生了 3 个 <code>EXPLORE</code> 子任务，中间还触发了上下文自动摘要；同时模型抽风，交替调用 <code>read(A.java)</code> 和 <code>grep(B)</code> 陷入死循环。<strong>你们怎么防止这一个演练刷爆模型预算、绕过单次去重检查，以及霸占默认线程池把其他演练饿死？</strong>」
+        </div>
+        <details class="grill-reveal">
+          <summary>先自己口述 60 秒，再展开核对排雷点与高分骨架</summary>
+          <div class="reveal-body">
+            <div class="pitfall-box">
+              <h4>高频翻车坑（千万别这么答）</h4>
+              <ul>
+                <li>别说「每个子任务单独给 12 次额度」——3 个子任务 + 摘要会把总费用放大 4 倍以上。</li>
+                <li>别说「检查本次工具调用和上一次是不是一样」——A → B → A → B 交替调用每次都和上一次不同，直接绕过！</li>
+                <li>别说「把当前线程 <code>Thread.sleep</code> 让一下」——sleep 依然占着 Worker 线程。</li>
+              </ul>
+            </div>
+            <div class="answer-box">
+              <h4>高分直答骨架</h4>
+              <ul>
+                <li><strong>家族共享守恒账本</strong>：根任务、所有 <code>EXPLORE/EXECUTE</code> 子任务、自动摘要和格式修复通过 <code>root_task_id</code> 共享同一行 <code>copilot_family_budget</code>（默认 12 模型调用 / 32 工具步 / 15 分钟），CTE 原子守恒扣减。</li>
+                <li><strong>4 轮滑动签名窗口</strong>：<code>CopilotExecutionStore</code> 维护最近 4 轮工具名 + 参数签名窗口，彻底拦住 A/B 交替只读空转并 <code>NO_PROGRESS</code> 熔断。</li>
+                <li><strong>单族单 Worker + 安全点让出</strong>：同一 <code>root_task_id</code> 任何时刻至多占 1 个 Worker；完成整批工具后若队列有他族等待，<code>yieldAfterBatch</code> 递增 <code>runnable_sequence</code> 排到队尾并 <code>return</code> 释放线程。</li>
+              </ul>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <div class="terminal-cta">
+    <div>
+      <h3>Stage 2 完毕 → 回终端开考，或继续 Stage 3</h3>
+      <p>可以回终端答 Q2.1 / Q2.2 检验掌握度，或进入 Stage 3（并发防覆盖与跨端一致性）。</p>
+    </div>
+    <div class="cta-actions">
+      <span class="prompt-chip">终端随时可考：回复「考我 Stage 2」</span>
+      <a class="next-btn" href="./stage-3-concurrency-sandbox.html">进入 Stage 3 →</a>
+    </div>
+  </div>
+</main>
+
+<script>
+  const compares = {
+    outbox: {
+      naiveTitle: '直觉方案：业务事务提交后直接调用 RabbitTemplate.send()',
+      naivePoints: [
+        '<strong>双写不一致</strong>：PG 提交成功但发 MQ 前进程挂掉或 Broker 断网，任务永远停在 <code>QUEUED</code>；反过来先发 MQ 再提交 PG，消费者可能读不到刚插入的行。',
+        '<strong>快慢互相拖死</strong>：测试/命令（毫秒~数秒）和评测报告（数十秒 LLM）混在同一队列，慢评测会堵死交互请求。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：V63 触发器同事务写 Outbox + 双车道 Relay',
+      chosenPoints: [
+        '<strong>原子入队</strong>：业务表插入或转 <code>QUEUED</code> 时由 PG 触发器同事务写 <code>outbox_events</code>，绝不在 DB 事务内碰 MQ 或 gRPC。',
+        '<strong>双车道隔离</strong>：<code>interactive</code>（测试/命令，2 consumers）与 <code>slow</code>（报告，1 consumer）各自独立有界线程与队列，<code>prefetch=1</code> 手动 ACK，慢报告绝不拖垮交互。'
+      ]
+    },
+    budget: {
+      naiveTitle: '直觉方案：调完模型后再扣次数；网络超时自动重试',
+      naivePoints: [
+        '<strong>并发穿透预算</strong>：主任务与子任务/摘要同时并发检查余额再调用，都能看到“还剩 1 次”，最终超出硬上限。',
+        '<strong>超时重试导致双倍扣费</strong>：供应商已扣费但回包断流，自动重试直接花两份钱。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：CTE 派发前预留 + UNKNOWN_OCCUPIED 永久占额',
+      chosenPoints: [
+        '<strong>事务内原子预留</strong>：<code>reserveCharge</code> 用一条 PG CTE 同时核对 <code>reserved + settled + unknown &lt; max</code> 并写 <code>RESERVED</code> 凭据。',
+        '<strong>未知绝不退费不重发</strong>：调用正常返回转 <code>SETTLED</code>；超时/异常转 <code>UNKNOWN_OCCUPIED</code>，额度永久占用，绝不自动重发收费调用。'
+      ]
+    },
+    fair: {
+      naiveTitle: '直觉方案：相邻两次签名判重 + 长任务一直占着 Worker',
+      naivePoints: [
+        '<strong>A/B 交替绕过</strong>：模型先 <code>read(A)</code> 再 <code>grep(B)</code> 再 <code>read(A)</code>，每次和上一次都不同，轻松逃过单步判重。',
+        '<strong>多子任务霸池</strong>：一个大任务派 3 个子任务占满默认双 Worker，其他候选人的 Copilot 全部饿死。'
+      ],
+      chosenTitle: 'CodeCraft-AI 方案：4 轮滑动窗口 + 单族单 Worker + 安全点让出',
+      chosenPoints: [
+        '<strong>4 轮签名窗口</strong>：综合最近 4 轮工具签名做无进展判断，直接终结 A/B 交替空转。',
+        '<strong>协作式公平队列</strong>：同一 <code>root_task_id</code> 至多占 1 个 Worker；整批工具跑完到安全点发现有他族排队，立即 <code>yieldAfterBatch</code> 排回队尾释放线程。'
+      ]
+    }
+  };
+
+  function showCompare(key, btn) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    const d = compares[key];
+    document.getElementById('compare-content').innerHTML =
+      '<div class="naive-col"><h4>' + d.naiveTitle + '</h4><ul>' + d.naivePoints.map(p => '<li>' + p + '</li>').join('') + '</ul></div>' +
+      '<div class="chosen-col"><h4>' + d.chosenTitle + '</h4><ul>' + d.chosenPoints.map(p => '<li>' + p + '</li>').join('') + '</ul></div>';
+  }
+
+  // Interactive Family Budget Conservation Simulator
+  const MAX_CALLS = 12;
+  let bRes = 0, bSettled = 0, bUnk = 0;
+
+  function renderBudget(msg) {
+    const avail = MAX_CALLS - bRes - bSettled - bUnk;
+    document.getElementById('b-avail').textContent = avail;
+    document.getElementById('b-res').textContent = bRes;
+    document.getElementById('b-settled').textContent = bSettled;
+    document.getElementById('b-unk').textContent = bUnk;
+
+    const setSeg = (id, count, label) => {
+      const el = document.getElementById(id);
+      el.style.width = (count / MAX_CALLS * 100) + '%';
+      el.textContent = count > 0 ? label + ' ' + count : '';
+    };
+    setSeg('seg-avail', avail, '可用');
+    setSeg('seg-res', bRes, '预留');
+    setSeg('seg-settled', bSettled, '已结');
+    setSeg('seg-unk', bUnk, '未知');
+    if (msg) document.getElementById('sim-log').textContent = msg;
+  }
+
+  function simReserve(kind) {
+    if (bRes + bSettled + bUnk >= MAX_CALLS) {
+      renderBudget('[熔断] COPILOT_BUDGET_EXHAUSTED：reserved(' + bRes + ') + settled(' + bSettled + ') + unknown(' + bUnk + ') == 12，PG CTE 返回 0 行拒绝派发！');
+      return;
+    }
+    bRes++;
+    renderBudget('[预留成功] ' + kind + ' 调用在事务内执行 reserveCharge：reserved_model_calls + 1，插入 RESERVED 凭据。');
+  }
+
+  function simClose(unknown) {
+    if (bRes <= 0) {
+      renderBudget('[提示] 当前没有 RESERVED 在途调用，请先点击「预留 1 次」。');
+      return;
+    }
+    bRes--;
+    if (unknown) {
+      bUnk++;
+      renderBudget('[超时兜底] closeCharge(unknown=true)：凭据转 UNKNOWN_OCCUPIED，unknown_model_calls + 1。额度永久锁定，绝不退费、绝不自动重发！');
+    } else {
+      bSettled++;
+      renderBudget('[正常结算] closeCharge(unknown=false)：凭据转 SETTLED，settled_model_calls + 1，记录真实 token usage。');
+    }
+  }
+
+  function simReset() {
+    bRes = 0; bSettled = 0; bUnk = 0;
+    renderBudget('账本已重置：可用(12) + 预留(0) + 已结算(0) + 未知占用(0) == 12。');
+  }
+
+  // Outbox state machine details
+  const outboxStates = {
+    PENDING: '<strong>PENDING</strong>：测试、命令或报告进入 <code>QUEUED</code> 时，<code>V63</code> 数据库触发器在<strong>同一个业务事务内</strong>插入 <code>outbox_events</code>。绝不在业务事务内调用 RabbitMQ 或 gRPC。',
+    CLAIMED: '<strong>CLAIMED（30s 租约）</strong>：<code>OutboxStore.claim(lane)</code> 用短事务 <code>FOR UPDATE SKIP LOCKED</code> 每车道最多领 4 条并写 30 秒 <code>lease_token</code>。老 owner 超时后绝不能覆盖新租约。',
+    SENT: '<strong>SENT（Publisher Confirm）</strong>：<code>OutboxRelay</code> 事务外发送持久化消息（只带 event UUID），开启 <code>mandatory=true</code> 并等待 Broker ACK（3s 超时）。若 10 分钟后仍未被消费确认，会自动重新投递。',
+    CONSUMING: '<strong>消费端 5 分钟 Token 租约</strong>：消费者收到 UUID 后，通过 <code>OutboxStore.begin(id, token)</code> 获取 5 分钟消费租约，并重新从 PG 读取最新业务状态，重复消息或有效租约内直接幂等忽略。',
+    DEFERRED: '<strong>DEFERRED（暂缓 5 秒，不累计失败）</strong>：对于确定尚未派发的任务（例如执行槽位暂时满载），消费端抛 <code>OutboxDeferredException</code>，调 <code>store.defer(..., 5)</code> 放回 <code>PENDING</code> 且 <code>failures</code> 增量记 0，绝不误杀进死信。',
+    DEAD: '<strong>DEAD（第 5 次业务失败入 DLQ）</strong>：真正异常按 <code>2s → 4s → 8s → 16s</code> 指数退避，第 5 次转 <code>DEAD</code> 写死信表并由 Relay 确认路由至 <code>.dead</code> 队列。DLQ 需人工先核对业务与物理回执，绝不自动重放。'
+  };
+
+  function inspectOutbox(st, el) {
+    document.querySelectorAll('.sm-node').forEach(n => n.classList.remove('active'));
+    if (el) el.classList.add('active');
+    document.getElementById('outbox-detail').innerHTML = outboxStates[st];
+  }
+
+  showCompare('outbox', document.querySelector('.tab-btn'));
+  inspectOutbox('PENDING', document.querySelector('.sm-node'));
+</script>
+</body>
+</html>
