@@ -1,0 +1,8 @@
+{
+  "at": "2026-11-22T15:12:39.798Z",
+  "method": "GET /models",
+  "required": "deepseek-flash",
+  "status": 200,
+  "exact": true,
+  "elapsedMs": 204
+}

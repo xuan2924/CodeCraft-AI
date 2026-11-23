@@ -1,0 +1,97 @@
+{
+  "publicationInputsSha256": "efb3ab369fec4b428b8321a641f7e2291ebb34f840ed0990406a9a3d3cfff28a",
+  "validatedAt": "2026-11-22T14:25:14.849Z",
+  "packageSha256": "6c3719e3c8b4ee25553914d9be6a0462106de7e623de638a1a547a4ce880900b",
+  "imageId": "sha256:14a12f8576280ab1ea412903877dbe21027bc7c276932f58bbd54664623dd7f8",
+  "platform": "linux/amd64",
+  "limits": {
+    "platform": "linux/amd64",
+    "cpus": 1,
+    "memoryMiB": 768,
+    "pids": 128,
+    "workMiB": 128,
+    "tmpMiB": 64,
+    "shmMiB": 16,
+    "timeoutSeconds": 60,
+    "logBytes": 1048576,
+    "globalConcurrency": 1
+  },
+  "environment": {
+    "daemonId": "77867cbe-8929-4d9f-95fa-f0f284f9ad3b",
+    "serverVersion": "29.4.0",
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "cpus": 16,
+    "memoryBytes": 7268368384,
+    "driver": "overlay2"
+  },
+  "results": [
+    {
+      "name": "isolation",
+      "elapsedMs": 598,
+      "exitCode": 0,
+      "oomKilled": false,
+      "timedOut": false,
+      "logExceeded": false,
+      "logBytes": 215,
+      "retainedLogBytes": 215,
+      "metrics": "memory.peak=138268672\npids.peak=6\ncpu.stat=usage_usec 254031\nuser_usec 23449\nsystem_usec 230582\nnice_usec 0\nnr_periods 3\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n0\t/work\n0\t/tmp"
+    },
+    {
+      "name": "initial",
+      "elapsedMs": 8613,
+      "exitCode": 1,
+      "oomKilled": false,
+      "timedOut": false,
+      "logExceeded": false,
+      "logBytes": 15811,
+      "retainedLogBytes": 15811,
+      "metrics": "memory.peak=285081600\npids.peak=45\ncpu.stat=usage_usec 8089389\nuser_usec 7319874\nsystem_usec 769515\nnice_usec 0\nnr_periods 82\nnr_throttled 79\nthrottled_usec 7895225\nnr_bursts 0\nburst_usec 0\n92\t/work\n0\t/tmp",
+      "testSummary": {
+        "tests": 14,
+        "failures": 12,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "name": "reference",
+      "elapsedMs": 8501,
+      "exitCode": 0,
+      "oomKilled": false,
+      "timedOut": false,
+      "logExceeded": false,
+      "logBytes": 3080,
+      "retainedLogBytes": 3080,
+      "metrics": "memory.peak=166813696\npids.peak=45\ncpu.stat=usage_usec 7703547\nuser_usec 7020333\nsystem_usec 683214\nnice_usec 0\nnr_periods 77\nnr_throttled 76\nthrottled_usec 8272867\nnr_bursts 0\nburst_usec 0\n76\t/work\n0\t/tmp",
+      "testSummary": {
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "name": "log-overflow",
+      "elapsedMs": 385,
+      "exitCode": 0,
+      "oomKilled": false,
+      "timedOut": false,
+      "logExceeded": true,
+      "logBytes": 1114112,
+      "retainedLogBytes": 1048576,
+      "metrics": null
+    },
+    {
+      "name": "deadline",
+      "elapsedMs": 2348,
+      "exitCode": 137,
+      "oomKilled": false,
+      "timedOut": true,
+      "logExceeded": false,
+      "logBytes": 0,
+      "retainedLogBytes": 0,
+      "metrics": null
+    }
+  ],
+  "verdict": "local-contract-validation-passed"
+}

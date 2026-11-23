@@ -1,0 +1,93 @@
+{
+  "sample" : "B2-off",
+  "recentUnits" : 20,
+  "task" : "c2999ab3-b23e-4ace-adfd-4939d9d7d541",
+  "exercise" : "f2118c72-a15a-4a54-b471-0614e3cf9eb9",
+  "agentState" : "SUCCEEDED",
+  "agentReason" : "null",
+  "revision" : "1",
+  "judgeExit" : 2,
+  "passed" : 0,
+  "total" : 1,
+  "elapsedMs" : 6797,
+  "driverDispatches" : 5,
+  "family" : {
+    "max_model_calls" : 12,
+    "max_tool_steps" : 32,
+    "settled_model_calls" : 5,
+    "unknown_model_calls" : 0,
+    "used_tool_steps" : 4
+  },
+  "turns" : [ {
+    "ordinal" : 1,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2836,
+    "output_tokens" : 56,
+    "total_tokens" : 2892,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3948,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 2,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3603,
+    "output_tokens" : 67,
+    "total_tokens" : 3670,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3469,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 3,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3898,
+    "output_tokens" : 46,
+    "total_tokens" : 3944,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3835,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 4,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 4198,
+    "output_tokens" : 137,
+    "total_tokens" : 4335,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 4119,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 5,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 4362,
+    "output_tokens" : 180,
+    "total_tokens" : 4542,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 4340,
+    "micro_saved_bytes" : 0
+  } ],
+  "tools" : [ {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "edit",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 0
+  } ]
+}

@@ -1,0 +1,35 @@
+{
+  "sample" : "A2",
+  "recentUnits" : 4,
+  "task" : "8988d116-8d30-46e4-a24a-a5cc3836069d",
+  "exercise" : "2730d429-16f3-4451-b465-922ba0ac349b",
+  "agentState" : "FAILED",
+  "agentReason" : "MODEL_INVALID_RESPONSE",
+  "revision" : "0",
+  "judgeState" : "FAILED",
+  "judgeEvidence" : "SUREFIRE_XML",
+  "judgeQuiescent" : true,
+  "passed" : 2,
+  "total" : 9,
+  "elapsedMs" : 10521,
+  "driverDispatches" : 1,
+  "family" : {
+    "max_model_calls" : 12,
+    "max_tool_steps" : 32,
+    "settled_model_calls" : 0,
+    "unknown_model_calls" : 1,
+    "used_tool_steps" : 0
+  },
+  "turns" : [ {
+    "ordinal" : 1,
+    "state" : "FAILED",
+    "error_code" : "MODEL_INVALID_RESPONSE",
+    "input_tokens" : null,
+    "output_tokens" : null,
+    "total_tokens" : null,
+    "usage_incomplete" : true,
+    "estimated_input_tokens" : 3954,
+    "micro_saved_bytes" : 0
+  } ],
+  "tools" : [ ]
+}

@@ -1,0 +1,108 @@
+{
+  "sample" : "B1-on",
+  "recentUnits" : 1,
+  "task" : "3ed6d578-c1a6-4725-8378-a7c6e388edd2",
+  "exercise" : "0950d5a6-e4a7-456b-b9f2-16ab93f40761",
+  "agentState" : "SUCCEEDED",
+  "agentReason" : "null",
+  "revision" : "1",
+  "judgeExit" : 2,
+  "passed" : 0,
+  "total" : 1,
+  "elapsedMs" : 10683,
+  "driverDispatches" : 6,
+  "family" : {
+    "max_model_calls" : 12,
+    "max_tool_steps" : 32,
+    "settled_model_calls" : 6,
+    "unknown_model_calls" : 0,
+    "used_tool_steps" : 5
+  },
+  "turns" : [ {
+    "ordinal" : 1,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2836,
+    "output_tokens" : 55,
+    "total_tokens" : 2891,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3948,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 2,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3602,
+    "output_tokens" : 62,
+    "total_tokens" : 3664,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3467,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 3,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3437,
+    "output_tokens" : 57,
+    "total_tokens" : 3494,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3419,
+    "micro_saved_bytes" : 1653
+  }, {
+    "ordinal" : 4,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3639,
+    "output_tokens" : 78,
+    "total_tokens" : 3717,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3580,
+    "micro_saved_bytes" : 1995
+  }, {
+    "ordinal" : 5,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 4258,
+    "output_tokens" : 141,
+    "total_tokens" : 4399,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 4150,
+    "micro_saved_bytes" : 2410
+  }, {
+    "ordinal" : 6,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3862,
+    "output_tokens" : 318,
+    "total_tokens" : 4180,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3904,
+    "micro_saved_bytes" : 4465
+  } ],
+  "tools" : [ {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read_evidence",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "edit",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 0
+  } ]
+}

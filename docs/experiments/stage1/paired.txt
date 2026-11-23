@@ -1,0 +1,283 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Detecting the operating system and CPU architecture
+[INFO] ------------------------------------------------------------------------
+[INFO] os.detected.name: windows
+[INFO] os.detected.arch: x86_64
+[INFO] os.detected.bitness: 64
+[INFO] os.detected.version: 10.0
+[INFO] os.detected.version.major: 10
+[INFO] os.detected.version.minor: 0
+[INFO] os.detected.classifier: windows-x86_64
+[INFO] 
+[INFO] ------------------------< ai.codecraft:server >-------------------------
+[INFO] Building server 0.1.0-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- checkstyle:3.6.0:check (default) @ server ---
+[INFO] You have 0 Checkstyle violations.
+[INFO] 
+[INFO] --- protobuf:0.6.1:compile (default) @ server ---
+[INFO] Skipping compilation because target directory newer than sources.
+[INFO] 
+[INFO] --- protobuf:0.6.1:compile-custom (default) @ server ---
+[INFO] Skipping compilation because target directory newer than sources.
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ server ---
+[INFO] Copying 1 resource from src\main\resources to target\classes
+[INFO] Copying 86 resources from src\main\resources to target\classes
+[INFO] 
+[INFO] --- compiler:3.14.1:compile (default-compile) @ server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ server ---
+[INFO] skip non existing resourceDirectory D:\hot\prototype\CodeCraft-AI\backend\server\src\test\resources
+[INFO] 
+[INFO] --- compiler:3.14.1:testCompile (default-testCompile) @ server ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 163 source files with javac [debug parameters release 21] to target\test-classes
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/common/web/RequestBodyAdmissionTest.java:[86,18] 不能在相应的 try 语句的正文中引用可自动结束的资源second
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/infrastructure/stream/TaskRealtimeBusTest.java:[34,18] 不能在相应的 try 语句的正文中引用可自动结束的资源publisherB
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/infrastructure/tasks/OutboxPersistenceIT.java:[56,25] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotActivitySignalsTest.java:[25,18] 不能在相应的 try 语句的正文中引用可自动结束的资源subscription
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotActivitySignalsTest.java:[44,18] 不能在相应的 try 语句的正文中引用可自动结束的资源subscription
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotPersistenceIT.java:[4216,25] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotToolCatalogTest.java:[22,26] 出现冗余的到dev.langchain4j.model.chat.request.json.JsonObjectSchema的转换
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/modelaccess/service/LlmProxyPersistenceIT.java:[52,27] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/modelaccess/service/ModelConnectionPersistenceIT.java:[797,25] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/modelaccess/service/ModelCredentialRotationCoordinatorTest.java:[39,69] 对于类型为java.util.List<ai.codecraft.modules.modelaccess.model.dto.ModelCredentialRotationCandidateDTO>[]的 varargs 参数, 泛型数组创建未经过检查
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/skills/service/SkillPersistenceIT.java:[59,29] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/skills/service/SkillPersistenceIT.java:[132,33] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/workspace/service/InterviewerWorkerTest.java:[53,208] 最后一个参数使用了不准确的变量类型的 varargs 方法的非 varargs 调用; 
+  对于 varargs 调用, 应使用 ai.codecraft.modules.workspace.model.dto.InterviewerDispatchDTO
+  对于非 varargs 调用, 应使用 ai.codecraft.modules.workspace.model.dto.InterviewerDispatchDTO[], 这样也可以抑制此警告
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/workspace/service/PublicationConcurrencyTest.java:[50,27] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/workspace/service/ReportEvidenceCollectorTest.java:[77,77] 出现冗余的到java.lang.Object的转换
+[WARNING] /D:/hot/prototype/CodeCraft-AI/backend/server/src/test/java/ai/codecraft/modules/workspace/service/WorkspaceRetentionPersistenceIT.java:[468,25] org.springframework.transaction.interceptor.TransactionInterceptor中的TransactionInterceptor(org.springframework.transaction.PlatformTransactionManager,org.springframework.transaction.interceptor.TransactionAttributeSource)已过时
+[INFO] 
+[INFO] --- surefire:3.5.6:test (default-test) @ server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotPersistenceIT
+Standard Commons Logging discovery in action with spring-jcl: please remove commons-logging.jar from classpath in order to avoid potential conflicts
+22:03:20.268 [main] INFO org.flywaydb.core.FlywayExecutor -- Database: jdbc:postgresql://127.0.0.1:46149/copilot_it_76b01985d4f74a5d959466203b5c6045 (PostgreSQL 17.12)
+22:03:20.430 [main] INFO org.flywaydb.core.internal.schemahistory.JdbcTableSchemaHistory -- Schema history table "public"."flyway_schema_history" does not exist yet
+22:03:20.442 [main] INFO org.flywaydb.core.internal.command.DbValidate -- Successfully validated 74 migrations (execution time 00:00.115s)
+22:03:20.466 [main] INFO org.flywaydb.core.internal.schemahistory.JdbcTableSchemaHistory -- Creating Schema History table "public"."flyway_schema_history" ...
+22:03:20.526 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Current version of schema "public": << Empty Schema >>
+22:03:20.545 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "1 - create codecraft schema"
+22:03:20.585 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "2 - identity"
+22:03:20.618 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "3 - problem publication"
+22:03:20.640 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "4 - exercise preparation"
+22:03:20.665 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "5 - preparation recovery status"
+22:03:20.681 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "6 - identity revocation fence"
+22:03:20.704 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "7 - fair workspace reconciliation"
+22:03:20.725 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "8 - workspace write coordination"
+22:03:20.747 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "9 - test task"
+22:03:20.770 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "10 - test stop"
+22:03:20.792 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "11 - task browser stream"
+22:03:20.814 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "12 - execution host fence"
+22:03:20.829 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "13 - logical references"
+22:03:20.859 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "14 - exercise finalization"
+22:03:20.882 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "15 - exercise retention deletion"
+22:03:20.904 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "16 - workspace storage maintenance"
+22:03:20.923 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "17 - final result retention"
+22:03:20.941 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "18 - exercise storage budget"
+22:03:20.976 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "19 - personal model connections"
+22:03:21.000 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "20 - model check admission"
+22:03:21.017 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "21 - model check dispatch"
+22:03:21.038 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "22 - model check reuse"
+22:03:21.056 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "23 - model check discovery indexes"
+22:03:21.074 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "24 - model check retention"
+22:03:21.092 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "25 - exercise model selection"
+22:03:21.111 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "26 - copilot tasks"
+22:03:21.144 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "27 - copilot partial response"
+22:03:21.159 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "28 - copilot usage payload"
+22:03:21.174 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "29 - copilot proposals"
+22:03:21.206 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "30 - copilot batch progress"
+22:03:21.221 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "31 - copilot test runs"
+22:03:21.244 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "32 - copilot approval modes"
+22:03:21.264 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "33 - copilot steers"
+22:03:21.288 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "34 - copilot context compaction"
+22:03:21.321 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "35 - model usage accounting"
+22:03:21.350 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "36 - personal skills"
+22:03:21.374 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "37 - skill snapshot selection"
+22:03:21.390 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "38 - copilot partial thinking"
+22:03:21.406 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "39 - copilot conversations"
+22:03:21.425 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "40 - copilot conversation context"
+22:03:21.448 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "41 - workspace commands"
+22:03:21.470 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "42 - copilot commands"
+22:03:21.501 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "43 - workspace change history"
+22:03:21.526 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "44 - copilot project instructions"
+22:03:21.539 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "45 - copilot conversation forks"
+22:03:21.562 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "46 - copilot followups"
+22:03:21.567 [main] INFO org.flywaydb.core.internal.sqlscript.DefaultSqlScriptExecutor -- +--------+
+| setval |
++--------+
+| 1      |
++--------+
+
+22:03:21.586 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "47 - copilot btw lanes"
+22:03:21.612 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "48 - copilot delegation"
+22:03:21.639 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "49 - login captcha"
+22:03:21.656 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "50 - problem favorites"
+22:03:21.675 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "51 - platform agent versions"
+22:03:21.705 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "52 - interview lifecycle"
+22:03:21.726 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "53 - interviewer tasks"
+22:03:21.744 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "54 - exercise challenge"
+22:03:21.761 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "55 - exercise reports"
+22:03:21.788 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "56 - authorized feedback"
+22:03:21.808 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "57 - retire unused provider presets"
+22:03:21.829 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "58 - agent tools and interviewer context"
+22:03:21.850 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "59 - sliding window rate limit"
+22:03:21.866 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "60 - copilot explore delegation"
+22:03:21.888 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "61 - workspace terminal tickets"
+22:03:21.907 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "62 - cli proxy audit"
+22:03:21.927 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "63 - outbox events"
+22:03:21.958 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "64 - sandbox node bindings"
+22:03:21.981 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "65 - copilot telemetry"
+22:03:22.004 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "66 - problem publish receipts"
+22:03:22.018 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "67 - static publications and receipt results"
+22:03:22.034 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "68 - telemetry retry evidence"
+22:03:22.050 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "69 - copilot read evidence"
+22:03:22.064 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "70 - problem availability receipts"
+22:03:22.078 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "71 - sandbox loaded packages"
+22:03:22.091 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "72 - copilot file observations"
+22:03:22.103 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "73 - configurable unfinished exercises"
+22:03:22.117 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Migrating schema "public" to version "74 - copilot family budget and fair queue"
+22:03:22.145 [main] INFO org.flywaydb.core.internal.command.DbMigrate -- Successfully applied 74 migrations to schema "public", now at version v74 (execution time 00:00.647s)
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (C:\Users\jiangnanxuan\.m2\repository\net\bytebuddy\byte-buddy-agent\1.17.8\byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[ERROR] Tests run: 2, Failures: 0, Errors: 2, Skipped: 0, Time elapsed: 10.49 s <<< FAILURE! -- in ai.codecraft.modules.copilot.service.CopilotPersistenceIT
+[ERROR] ai.codecraft.modules.copilot.service.CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision(boolean)[1] -- Time elapsed: 6.654 s <<< ERROR!
+java.lang.NullPointerException: Cannot invoke "ai.codecraft.workspace.v1.ApplyBatchRequest.getGateEpoch()" because "request" is null
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT$ProposalWorkspace.apply(CopilotPersistenceIT.java:4202)
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT$ProposalWorkspace.lambda$new$2(CopilotPersistenceIT.java:4175)
+	at org.mockito.internal.stubbing.StubbedInvocationMatcher.answer(StubbedInvocationMatcher.java:42)
+	at org.mockito.internal.handler.MockHandlerImpl.handle(MockHandlerImpl.java:103)
+	at org.mockito.internal.handler.NullResultGuardian.handle(NullResultGuardian.java:29)
+	at org.mockito.internal.handler.InvocationNotifierHandler.handle(InvocationNotifierHandler.java:34)
+	at org.mockito.internal.creation.bytebuddy.access.MockMethodInterceptor.doIntercept(MockMethodInterceptor.java:84)
+	at org.mockito.internal.creation.bytebuddy.MockMethodAdvice.handle(MockMethodAdvice.java:136)
+	at ai.codecraft.modules.workspace.gateway.SandboxWorkspaceGateway.apply(SandboxWorkspaceGateway.java:311)
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision(CopilotPersistenceIT.java:938)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.Optional.ifPresent(Optional.java:178)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.Spliterators$ArraySpliterator.forEachRemaining(Spliterators.java:1024)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.stream.ReferencePipeline$7$1.accept(ReferencePipeline.java:276)
+	at java.base/java.util.ArrayList$ArrayListSpliterator.forEachRemaining(ArrayList.java:1708)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.stream.ReferencePipeline$7$1.accept(ReferencePipeline.java:276)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.ArrayList$ArrayListSpliterator.forEachRemaining(ArrayList.java:1708)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+[ERROR] ai.codecraft.modules.copilot.service.CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision(boolean)[2] -- Time elapsed: 0.277 s <<< ERROR!
+java.lang.NullPointerException: Cannot invoke "ai.codecraft.workspace.v1.ApplyBatchRequest.getGateEpoch()" because "request" is null
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT$ProposalWorkspace.apply(CopilotPersistenceIT.java:4202)
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT$ProposalWorkspace.lambda$new$2(CopilotPersistenceIT.java:4175)
+	at org.mockito.internal.stubbing.StubbedInvocationMatcher.answer(StubbedInvocationMatcher.java:42)
+	at org.mockito.internal.handler.MockHandlerImpl.handle(MockHandlerImpl.java:103)
+	at org.mockito.internal.handler.NullResultGuardian.handle(NullResultGuardian.java:29)
+	at org.mockito.internal.handler.InvocationNotifierHandler.handle(InvocationNotifierHandler.java:34)
+	at org.mockito.internal.creation.bytebuddy.access.MockMethodInterceptor.doIntercept(MockMethodInterceptor.java:84)
+	at org.mockito.internal.creation.bytebuddy.MockMethodAdvice.handle(MockMethodAdvice.java:136)
+	at ai.codecraft.modules.workspace.gateway.SandboxWorkspaceGateway.apply(SandboxWorkspaceGateway.java:311)
+	at ai.codecraft.modules.copilot.service.CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision(CopilotPersistenceIT.java:938)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.Optional.ifPresent(Optional.java:178)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.Spliterators$ArraySpliterator.forEachRemaining(Spliterators.java:1024)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.stream.ReferencePipeline$7$1.accept(ReferencePipeline.java:276)
+	at java.base/java.util.ArrayList$ArrayListSpliterator.forEachRemaining(ArrayList.java:1708)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.stream.ReferencePipeline$7$1.accept(ReferencePipeline.java:276)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.ArrayList$ArrayListSpliterator.forEachRemaining(ArrayList.java:1708)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+[INFO] Running ai.codecraft.modules.workspace.service.StorageCapacityServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.217 s -- in ai.codecraft.modules.workspace.service.StorageCapacityServiceTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Errors: 
+[ERROR]   CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision:938 » NullPointer Cannot invoke "ai.codecraft.workspace.v1.ApplyBatchRequest.getGateEpoch()" because "request" is null
+[ERROR]   CopilotPersistenceIT.writeWithFileEvidenceAfterAnotherRevision:938 » NullPointer Cannot invoke "ai.codecraft.workspace.v1.ApplyBatchRequest.getGateEpoch()" because "request" is null
+[INFO] 
+[ERROR] Tests run: 8, Failures: 0, Errors: 2, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  35.826 s
+[INFO] Finished at: 2026-11-22T22:03:29+08:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project server: 
+[ERROR] 
+[ERROR] See D:\hot\prototype\CodeCraft-AI\backend\server\target\surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

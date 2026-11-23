@@ -1,0 +1,19 @@
+=== RUN   TestQuietObservationsDoNotPollDockerOrRewriteResults
+=== RUN   TestQuietObservationsDoNotPollDockerOrRewriteResults/command
+=== RUN   TestQuietObservationsDoNotPollDockerOrRewriteResults/pty
+--- PASS: TestQuietObservationsDoNotPollDockerOrRewriteResults (0.08s)
+    --- PASS: TestQuietObservationsDoNotPollDockerOrRewriteResults/command (0.06s)
+    --- PASS: TestQuietObservationsDoNotPollDockerOrRewriteResults/pty (0.02s)
+=== RUN   TestTerminalIdleTimeoutBoundaries
+--- PASS: TestTerminalIdleTimeoutBoundaries (0.00s)
+=== RUN   TestParallelSlotsReachDockerAndPreserveWorkspaceExclusion
+--- PASS: TestParallelSlotsReachDockerAndPreserveWorkspaceExclusion (0.09s)
+=== RUN   TestRecoveringRiskSlotCountsOnceAndLeavesThreeOtherWorkspaces
+--- PASS: TestRecoveringRiskSlotCountsOnceAndLeavesThreeOtherWorkspaces (0.00s)
+=== RUN   TestSlotConfigurationAndExerciseAliasExclusion
+--- PASS: TestSlotConfigurationAndExerciseAliasExclusion (0.00s)
+=== RUN   TestRegistryRecoveryRejectsAmbiguousOrphanReceipt
+--- PASS: TestRegistryRecoveryRejectsAmbiguousOrphanReceipt (0.01s)
+=== RUN   TestLostCreateSurvivesAbsenceAndRestartUntilOwnedLateContainerRemoved
+--- PASS: TestLostCreateSurvivesAbsenceAndRestartUntilOwnedLateContainerRemoved (0.08s)
+PASS

@@ -1,0 +1,8 @@
+goos: linux
+goarch: amd64
+pkg: codecraft.local/sandbox/internal/workspace
+cpu: AMD Ryzen 7 7735H with Radeon Graphics        
+BenchmarkManifestReceiptHistory/1-16  	      10	      2927 ns/op	       232.0 encoded-B
+BenchmarkManifestReceiptHistory/100-16         	      10	     75012 ns/op	     17458 encoded-B
+BenchmarkManifestReceiptHistory/5000-16        	      10	   3109172 ns/op	    870058 encoded-B
+PASS

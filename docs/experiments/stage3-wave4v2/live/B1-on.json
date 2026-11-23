@@ -1,0 +1,125 @@
+{
+  "sample" : "B1-on",
+  "recentUnits" : 1,
+  "task" : "a6858f20-19c8-460a-908f-c632810ecf46",
+  "exercise" : "a8bbda5a-73b6-47b2-b6eb-9df4cc1f0c1e",
+  "agentState" : "SUCCEEDED",
+  "agentReason" : "null",
+  "revision" : "1",
+  "expectedSha256" : "857b0dc64b2341787e05c1806b9410c79edd1ec6b32d984c2d90359c49fb2206",
+  "judgeExit" : 0,
+  "observedSha256" : "2a20eab286d78bc7f990c4144f27dbcfedd32ebfae43851d7615a23d698703c2",
+  "passed" : 0,
+  "total" : 1,
+  "elapsedMs" : 10441,
+  "driverDispatches" : 7,
+  "family" : {
+    "max_model_calls" : 12,
+    "max_tool_steps" : 32,
+    "settled_model_calls" : 7,
+    "unknown_model_calls" : 0,
+    "used_tool_steps" : 6
+  },
+  "turns" : [ {
+    "ordinal" : 1,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 1530,
+    "output_tokens" : 56,
+    "total_tokens" : 1586,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 3948,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 2,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2297,
+    "output_tokens" : 70,
+    "total_tokens" : 2367,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2414,
+    "micro_saved_bytes" : 0
+  }, {
+    "ordinal" : 3,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2140,
+    "output_tokens" : 52,
+    "total_tokens" : 2192,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2298,
+    "micro_saved_bytes" : 1653
+  }, {
+    "ordinal" : 4,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2336,
+    "output_tokens" : 125,
+    "total_tokens" : 2461,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2389,
+    "micro_saved_bytes" : 1995
+  }, {
+    "ordinal" : 5,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2368,
+    "output_tokens" : 126,
+    "total_tokens" : 2494,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2420,
+    "micro_saved_bytes" : 2410
+  }, {
+    "ordinal" : 6,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 3169,
+    "output_tokens" : 109,
+    "total_tokens" : 3278,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2842,
+    "micro_saved_bytes" : 2410
+  }, {
+    "ordinal" : 7,
+    "state" : "SUCCEEDED",
+    "error_code" : null,
+    "input_tokens" : 2738,
+    "output_tokens" : 108,
+    "total_tokens" : 2846,
+    "usage_incomplete" : false,
+    "estimated_input_tokens" : 2897,
+    "micro_saved_bytes" : 4465
+  } ],
+  "tools" : [ {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "read",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "edit",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "INVALID_ARGUMENTS",
+    "read_window_width" : 0
+  }, {
+    "name" : "read_evidence",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 1
+  }, {
+    "name" : "edit",
+    "state" : "SUCCEEDED",
+    "outcome_code" : "OK",
+    "read_window_width" : 0
+  } ]
+}

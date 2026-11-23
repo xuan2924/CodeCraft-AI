@@ -1,0 +1,540 @@
+✔ failed snapshot write stays unpublished and a retry succeeds (35.9789ms)
+✔ concurrent snapshot preparation returns the same complete directory (193.0554ms)
+✔ container publication discovery survives removal of current image tags (1.9943ms)
+✔ image keys are deterministic, ordered and sensitive to build artifacts (1.0848ms)
+✔ cleanup protects current/container/publication IDs and never foreign images (0.6943ms)
+✔ cleanup ignores retired tag formats and protects registry references (0.5939ms)
+✔ publication references fail closed and do not include random receipt fields (0.9052ms)
+✔ runtime publications preserve verification, separate volatile receipts and exclude answers from Go (111.3008ms)
+
+> codecraft-web@0.1.0 typecheck
+> vue-tsc --noEmit
+
+
+> codecraft-web@0.1.0 lint
+> eslint .
+
+
+> codecraft-web@0.1.0 test:unit
+> vitest run
+
+✔ container model channel has a fixed Java destination and no upstream provider credentials (3.9069ms)
+✔ RabbitMQ and multi-sandbox settings are explicit and secret-isolated (4.5672ms)
+✔ Redis configuration is opt-in, validated and Java-only (0.8652ms)
+✔ local literal configuration admits the declared model wrapping-key settings without evaluating values (0.4345ms)
+✔ only Java receives explicitly configured wrapping keys; other services cannot inherit host copies (0.4931ms)
+✔ dedicated web service configuration is explicit, Java-only and container-bound (0.5605ms)
+✔ paid validation refuses ambiguous suites or missing credentials before provisioning (1192.5355ms)
+✔ non-paid Copilot recovery requires its isolated suite before provisioning (902.3465ms)
+✔ Compose passes only explicit model settings and defaults maintenance off (0.4823ms)
+✔ rate limiter publishes a byte-identical challenge workspace and two suites (164.6417ms)
+✔ Python profile is declarative and cannot opt into the Maven executor (88.0577ms)
+✔ published cart package has a fixed version and protected edit boundaries (72.0331ms)
+✔ rejects an editable root that escapes the workspace (345.6483ms)
+✔ rejects even internal directory links (379.819ms)
+✔ rejects hardlinks rather than sharing file identity (309.7837ms)
+✔ rejects missing authority tests before building an image (404.3992ms)
+✔ rejects unbounded execution settings (374.2711ms)
+Linux Go compile + vet: 3.15s
+✔ rejects an initial workspace beyond 200 files before publication (1298.9472ms)
+✔ rejects an initial workspace beyond 10 MiB without truncating its files (266.621ms)
+[INFO] Scanning for projects...
+✔ challenge cannot silently replace initial code or dependencies (285.459ms)
+Linux workspace storage test compilation: 4.17s
+✔ challenge package is bounded to exactly one round (189.7828ms)
+✔ content changes alter package identity without changing the semantic version (230.4741ms)
+✔ multi-file order-settlement-engine package satisfies v1 contract, multi-level AGENTS.md, and challenge rules (156.2204ms)
+[INFO] ------------------------------------------------------------------------
+[INFO] Detecting the operating system and CPU architecture
+[INFO] ------------------------------------------------------------------------
+[INFO] os.detected.name: windows
+[INFO] os.detected.arch: x86_64
+[INFO] os.detected.bitness: 64
+[INFO] os.detected.version: 10.0
+[INFO] os.detected.version.major: 10
+[INFO] os.detected.version.minor: 0
+[INFO] os.detected.classifier: windows-x86_64
+[INFO] 
+[INFO] ------------------------< ai.codecraft:server >-------------------------
+[INFO] Building server 0.1.0-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+
+ RUN  v4.1.12 D:/hot/prototype/CodeCraft-AI/frontend
+
+✔ order-settlement-engine rejects mismatched challenge AGENTS.md, missing acceptance test, or missing Java sources (1550.6123ms)
+✔ challenge requires independent validation and its hidden inputs remain bound to the parent receipt (521.2869ms)
+✔ publication binds verification to package, immutable image and local daemon; excludes reference (719.8576ms)
+✔ 30-second target warns without failing near the boundary (3.4513ms)
+✔ machine-specific headroom does not raise the performance target (1.1372ms)
+✔ invalid overrides cannot silently disable the timeout (3.3231ms)
+ℹ tests 37
+ℹ suites 0
+ℹ pass 37
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6451.8953
+Node contracts: 6.62s
+[INFO] 
+[INFO] --- checkstyle:3.6.0:check (default) @ server ---
+ok  	codecraft.local/sandbox/internal/status	5.685s
+ok  	codecraft.local/sandbox/internal/execution	1.245s
+ok  	codecraft.local/sandbox/internal/security	5.722s
+Go quick behavior + vet: 9.35s
+[INFO] You have 0 Checkstyle violations.
+[INFO] 
+[INFO] --- protobuf:0.6.1:compile (default) @ server ---
+[INFO] Skipping compilation because target directory newer than sources.
+[INFO] 
+[INFO] --- protobuf:0.6.1:compile-custom (default) @ server ---
+[INFO] Skipping compilation because target directory newer than sources.
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ server ---
+[INFO] Copying 1 resource from src\main\resources to target\classes
+[INFO] Copying 86 resources from src\main\resources to target\classes
+[INFO] 
+[INFO] --- compiler:3.14.1:compile (default-compile) @ server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ server ---
+[INFO] skip non existing resourceDirectory D:\hot\prototype\CodeCraft-AI\backend\server\src\test\resources
+[INFO] 
+[INFO] --- compiler:3.14.1:testCompile (default-testCompile) @ server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.5.6:test (default-test) @ server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\components\ui\MarkdownContent.vue
+  16:5  warning  'v-html' directive can lead to XSS attack  vue/no-v-html
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\copilot\CopilotSkills.vue
+  161:44  warning  Expected 1 line break after opening tag (`<summary>`), but no line breaks found    vue/singleline-html-element-content-newline
+  161:59  warning  Expected 1 line break before closing tag (`</summary>`), but no line breaks found  vue/singleline-html-element-content-newline
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\workspace\WorkspaceCommands.vue
+  146:12   warning  Expected 1 line break after opening tag (`<option>`), but no line breaks found    vue/multiline-html-element-content-newline
+  146:120  warning  Expected 1 line break before closing tag (`</option>`), but no line breaks found  vue/multiline-html-element-content-newline
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\workspace\WorkspaceHistory.vue
+   88:28   warning  Expected 1 line break after opening tag (`<option>`), but no line breaks found      vue/singleline-html-element-content-newline
+   88:40   warning  Expected 1 line break before closing tag (`</option>`), but no line breaks found    vue/singleline-html-element-content-newline
+   93:12   warning  Expected 1 line break after opening tag (`<option>`), but no line breaks found      vue/multiline-html-element-content-newline
+   93:122  warning  Expected 1 line break before closing tag (`</option>`), but no line breaks found    vue/multiline-html-element-content-newline
+  146:63   warning  Expected 1 line break after opening tag (`<template>`), but no line breaks found    vue/singleline-html-element-content-newline
+  146:88   warning  Expected 1 line break before closing tag (`</template>`), but no line breaks found  vue/singleline-html-element-content-newline
+  146:138  warning  Expected 1 line break after opening tag (`<template>`), but no line breaks found    vue/singleline-html-element-content-newline
+  146:171  warning  Expected 1 line break before closing tag (`</template>`), but no line breaks found  vue/singleline-html-element-content-newline
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\workspace\WorkspacePage.vue
+  344:34  warning  Expected 1 line break after opening tag (`<h1>`), but no line breaks found    vue/singleline-html-element-content-newline
+  344:38  warning  Expected 1 line break before closing tag (`</h1>`), but no line breaks found  vue/singleline-html-element-content-newline
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\workspace\WorkspaceStorage.vue
+  82:37  warning  Expected 1 line break after opening tag (`<dd>`), but no line breaks found    vue/singleline-html-element-content-newline
+  82:99  warning  Expected 1 line break before closing tag (`</dd>`), but no line breaks found  vue/singleline-html-element-content-newline
+  86:37  warning  Expected 1 line break after opening tag (`<dd>`), but no line breaks found    vue/singleline-html-element-content-newline
+  86:81  warning  Expected 1 line break before closing tag (`</dd>`), but no line breaks found  vue/singleline-html-element-content-newline
+  90:37  warning  Expected 1 line break after opening tag (`<dd>`), but no line breaks found    vue/singleline-html-element-content-newline
+  90:81  warning  Expected 1 line break before closing tag (`</dd>`), but no line breaks found  vue/singleline-html-element-content-newline
+
+D:\hot\prototype\CodeCraft-AI\frontend\src\workspace\WorkspaceTests.test.ts
+   37:32  warning  There is more than one component in this file  vue/one-component-per-file
+  123:32  warning  There is more than one component in this file  vue/one-component-per-file
+  150:32  warning  There is more than one component in this file  vue/one-component-per-file
+  172:32  warning  There is more than one component in this file  vue/one-component-per-file
+  293:32  warning  There is more than one component in this file  vue/one-component-per-file
+
+✖ 26 problems (0 errors, 26 warnings)
+  0 errors and 20 warnings potentially fixable with the `--fix` option.
+
+[INFO] Running ai.codecraft.architecture.BackendLayeringTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.439 s -- in ai.codecraft.architecture.BackendLayeringTest
+[INFO] Running ai.codecraft.architecture.LogicalReferencesTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.152 s -- in ai.codecraft.architecture.LogicalReferencesTest
+[INFO] Running ai.codecraft.common.config.CopilotToolJsonTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.858 s -- in ai.codecraft.common.config.CopilotToolJsonTest
+[INFO] Running ai.codecraft.common.exception.GlobalExceptionHandlerTest
+Standard Commons Logging discovery in action with spring-jcl: please remove commons-logging.jar from classpath in order to avoid potential conflicts
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+22:11:02.818 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:02.822 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:02.835 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 8 ms
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.123 s -- in ai.codecraft.common.exception.GlobalExceptionHandlerTest
+[INFO] Running ai.codecraft.common.web.RequestBodyAdmissionTest
+22:11:03.370 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:03.370 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:03.372 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 1 ms
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.284 s -- in ai.codecraft.common.web.RequestBodyAdmissionTest
+[INFO] Running ai.codecraft.config.ConfigurationBindingTest
+22:11:04.302 [main] WARN org.springframework.context.annotation.AnnotationConfigApplicationContext -- Exception encountered during context initialization - cancelling refresh attempt: org.springframework.boot.context.properties.ConfigurationPropertiesBindException: Error creating bean with name 'tracer-ai.codecraft.modules.status.config.StatusProperties': Could not bind properties to 'StatusProperties' : prefix=tracer, ignoreInvalidFields=false, ignoreUnknownFields=true
+22:11:04.405 [main] WARN org.springframework.context.annotation.AnnotationConfigApplicationContext -- Exception encountered during context initialization - cancelling refresh attempt: org.springframework.boot.context.properties.ConfigurationPropertiesBindException: Error creating bean with name 'model.security-ai.codecraft.modules.modelaccess.config.ModelSecurityProperties': Could not bind properties to 'ModelSecurityProperties' : prefix=model.security, ignoreInvalidFields=false, ignoreUnknownFields=true
+22:11:04.434 [main] WARN org.springframework.context.annotation.AnnotationConfigApplicationContext -- Exception encountered during context initialization - cancelling refresh attempt: org.springframework.boot.context.properties.ConfigurationPropertiesBindException: Error creating bean with name 'identity-ai.codecraft.modules.identity.config.IdentitySettings': Could not bind properties to 'IdentitySettings' : prefix=identity, ignoreInvalidFields=false, ignoreUnknownFields=true
+22:11:04.563 [main] WARN org.springframework.context.annotation.AnnotationConfigApplicationContext -- Exception encountered during context initialization - cancelling refresh attempt: org.springframework.boot.context.properties.ConfigurationPropertiesBindException: Error creating bean with name 'identity-ai.codecraft.modules.identity.config.IdentitySettings': Could not bind properties to 'IdentitySettings' : prefix=identity, ignoreInvalidFields=false, ignoreUnknownFields=true
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.954 s -- in ai.codecraft.config.ConfigurationBindingTest
+[INFO] Running ai.codecraft.fixture.CopilotBrowserBudgetTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (C:\Users\jiangnanxuan\.m2\repository\net\bytebuddy\byte-buddy-agent\1.17.8\byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+Vue typecheck: 32.29s
+22:11:10.416 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_budget_installed limit=12
+22:11:10.886 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=1 limit=12
+22:11:10.915 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=2 limit=12
+22:11:10.917 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=3 limit=12
+22:11:10.918 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=4 limit=12
+22:11:10.920 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=5 limit=12
+22:11:10.923 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=6 limit=12
+22:11:10.924 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=7 limit=12
+22:11:10.925 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=8 limit=12
+22:11:10.927 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=9 limit=12
+22:11:10.929 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=10 limit=12
+22:11:10.931 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=11 limit=12
+22:11:10.935 [main] INFO ai.codecraft.fixture.CopilotBrowserBudget -- live_browser_dispatch attempt=12 limit=12
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.528 s -- in ai.codecraft.fixture.CopilotBrowserBudgetTest
+[INFO] Running ai.codecraft.fixture.WorkspaceBrowserModelFixtureTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.331 s -- in ai.codecraft.fixture.WorkspaceBrowserModelFixtureTest
+[INFO] Running ai.codecraft.infrastructure.ratelimit.ConcurrentLeaseLimiterTest
+Vue lint: 34.15s
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.908 s -- in ai.codecraft.infrastructure.ratelimit.ConcurrentLeaseLimiterTest
+[INFO] Running ai.codecraft.infrastructure.ratelimit.RedisSlidingWindowRateLimiterTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.075 s -- in ai.codecraft.infrastructure.ratelimit.RedisSlidingWindowRateLimiterTest
+[INFO] Running ai.codecraft.infrastructure.ratelimit.service.PostgresSlidingWindowRateLimiterTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.239 s -- in ai.codecraft.infrastructure.ratelimit.service.PostgresSlidingWindowRateLimiterTest
+[INFO] Running ai.codecraft.infrastructure.stream.TaskRealtimeBusTest
+22:11:12.694 [main] WARN ai.codecraft.infrastructure.stream.TaskRealtimeBus -- Task hint dropped; persistent scan will recover
+22:11:12.698 [main] WARN ai.codecraft.infrastructure.stream.TaskRealtimeBus -- Task hint dropped; persistent scan will recover
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.158 s -- in ai.codecraft.infrastructure.stream.TaskRealtimeBusTest
+[INFO] Running ai.codecraft.infrastructure.stream.TransientTaskStreamHubTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in ai.codecraft.infrastructure.stream.TransientTaskStreamHubTest
+[INFO] Running ai.codecraft.infrastructure.tasks.OutboxTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.571 s -- in ai.codecraft.infrastructure.tasks.OutboxTest
+[INFO] Running ai.codecraft.infrastructure.tasks.TaskWakeupPublisherTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.021 s -- in ai.codecraft.infrastructure.tasks.TaskWakeupPublisherTest
+[INFO] Running ai.codecraft.modules.copilot.controller.CopilotHttpTest
+22:11:15.798 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:15.798 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:15.799 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 1 ms
+22:11:16.505 [main] WARN ai.codecraft.modules.copilot.controller.CopilotErrors -- Copilot persistence unavailable (DataIntegrityViolationException)
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.126 s -- in ai.codecraft.modules.copilot.controller.CopilotHttpTest
+[INFO] Running ai.codecraft.modules.copilot.gateway.CopilotWebGatewayTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.068 s -- in ai.codecraft.modules.copilot.gateway.CopilotWebGatewayTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotActivitySignalsTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.145 s -- in ai.codecraft.modules.copilot.service.CopilotActivitySignalsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotCommandResultFormatterTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.030 s -- in ai.codecraft.modules.copilot.service.CopilotCommandResultFormatterTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotCommandServiceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.501 s -- in ai.codecraft.modules.copilot.service.CopilotCommandServiceTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotContextPlannerTest
+[INFO] Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.811 s -- in ai.codecraft.modules.copilot.service.CopilotContextPlannerTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotDelegationServiceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.246 s -- in ai.codecraft.modules.copilot.service.CopilotDelegationServiceTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotEvidenceToolsTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.166 s -- in ai.codecraft.modules.copilot.service.CopilotEvidenceToolsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotForkBoundaryTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in ai.codecraft.modules.copilot.service.CopilotForkBoundaryTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotMessagePresentationTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in ai.codecraft.modules.copilot.service.CopilotMessagePresentationTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotPartialCaptureTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.024 s -- in ai.codecraft.modules.copilot.service.CopilotPartialCaptureTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotPreviewDeliveryTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.211 s -- in ai.codecraft.modules.copilot.service.CopilotPreviewDeliveryTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotProjectInstructionsTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.414 s -- in ai.codecraft.modules.copilot.service.CopilotProjectInstructionsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotProposalPreparationTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.088 s -- in ai.codecraft.modules.copilot.service.CopilotProposalPreparationTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotProxyUsageTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.483 s -- in ai.codecraft.modules.copilot.service.CopilotProxyUsageTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotReadToolsTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.078 s -- in ai.codecraft.modules.copilot.service.CopilotReadToolsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotReadWindowStoreTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.372 s -- in ai.codecraft.modules.copilot.service.CopilotReadWindowStoreTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotReferencesTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.341 s -- in ai.codecraft.modules.copilot.service.CopilotReferencesTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotReplayEvalTest
+[WARNING] Tests run: 1, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.007 s -- in ai.codecraft.modules.copilot.service.CopilotReplayEvalTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotRunnerTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.620 s -- in ai.codecraft.modules.copilot.service.CopilotRunnerTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotSkillToolsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.033 s -- in ai.codecraft.modules.copilot.service.CopilotSkillToolsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotSummaryCodecTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.016 s -- in ai.codecraft.modules.copilot.service.CopilotSummaryCodecTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotTelemetryServiceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.086 s -- in ai.codecraft.modules.copilot.service.CopilotTelemetryServiceTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotTestResultFormatterTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.014 s -- in ai.codecraft.modules.copilot.service.CopilotTestResultFormatterTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotTestToolsTest
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.187 s -- in ai.codecraft.modules.copilot.service.CopilotTestToolsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotToolCatalogTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.006 s -- in ai.codecraft.modules.copilot.service.CopilotToolCatalogTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotToolExecutorTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.576 s -- in ai.codecraft.modules.copilot.service.CopilotToolExecutorTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotWebToolsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.076 s -- in ai.codecraft.modules.copilot.service.CopilotWebToolsTest
+[INFO] Running ai.codecraft.modules.copilot.service.CopilotWorkspaceGrepTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.507 s -- in ai.codecraft.modules.copilot.service.CopilotWorkspaceGrepTest
+[INFO] Running ai.codecraft.modules.identity.service.CaptchaImageTest
+
+ Test Files  89 passed (89)
+      Tests  374 passed (374)
+   Start at  22:10:42
+   Duration  41.22s (transform 38.92s, setup 0ms, import 204.08s, tests 37.90s, environment 272.46s)
+
+Vue unit/components: 46.25s
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.725 s -- in ai.codecraft.modules.identity.service.CaptchaImageTest
+[INFO] Running ai.codecraft.modules.identity.service.IdentityPolicyTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.569 s -- in ai.codecraft.modules.identity.service.IdentityPolicyTest
+[INFO] Running ai.codecraft.modules.identity.service.RecoveryAuthorizationTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.209 s -- in ai.codecraft.modules.identity.service.RecoveryAuthorizationTest
+[INFO] Running ai.codecraft.modules.modelaccess.controller.ModelCheckHttpTest
+22:11:25.536 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:25.536 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:25.536 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:25.658 [main] WARN ai.codecraft.modules.modelaccess.controller.ModelAccessErrors -- Model database unavailable (DataIntegrityViolationException)
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.361 s -- in ai.codecraft.modules.modelaccess.controller.ModelCheckHttpTest
+[INFO] Running ai.codecraft.modules.modelaccess.gateway.DeepSeekThinkingProtocolTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.549 s -- in ai.codecraft.modules.modelaccess.gateway.DeepSeekThinkingProtocolTest
+[INFO] Running ai.codecraft.modules.modelaccess.gateway.ModelCallDriverTest
+[INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.395 s -- in ai.codecraft.modules.modelaccess.gateway.ModelCallDriverTest
+[INFO] Running ai.codecraft.modules.modelaccess.gateway.ModelSdkClientFactoryTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.072 s -- in ai.codecraft.modules.modelaccess.gateway.ModelSdkClientFactoryTest
+[INFO] Running ai.codecraft.modules.modelaccess.gateway.ModelTransportContractTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.091 s -- in ai.codecraft.modules.modelaccess.gateway.ModelTransportContractTest
+[INFO] Running ai.codecraft.modules.modelaccess.gateway.NativeProtocolRoundTripTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.127 s -- in ai.codecraft.modules.modelaccess.gateway.NativeProtocolRoundTripTest
+[INFO] Running ai.codecraft.modules.modelaccess.security.ModelCredentialCipherTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in ai.codecraft.modules.modelaccess.security.ModelCredentialCipherTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.LlmProxyTest
+22:11:27.162 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.162 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.162 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:27.215 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.215 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.215 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:27.254 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.255 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.255 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:27.285 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.285 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.286 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 1 ms
+22:11:27.315 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.315 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.315 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:27.343 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.343 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.345 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 2 ms
+22:11:27.373 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.373 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.375 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:27.403 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:27.403 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:27.403 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:28.454 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:28.454 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:28.454 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:28.477 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:28.477 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:28.477 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:28.495 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:28.495 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:28.495 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+22:11:28.551 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:28.551 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:28.552 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 1 ms
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.620 s -- in ai.codecraft.modules.modelaccess.service.LlmProxyTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckCoordinatorTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.097 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckCoordinatorTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckExecutionStoreTest
+[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.097 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckExecutionStoreTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckRetentionServiceTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckRetentionServiceTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckRetentionTest
+22:11:28.796 [main] WARN ai.codecraft.modules.modelaccess.service.ModelCheckRetention -- Model check retention unavailable (IllegalStateException)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.036 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckRetentionTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckRunnerTest
+[INFO] Tests run: 17, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.117 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckRunnerTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCheckServiceTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.145 s -- in ai.codecraft.modules.modelaccess.service.ModelCheckServiceTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelConfigurationServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in ai.codecraft.modules.modelaccess.service.ModelConfigurationServiceTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelConnectionServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.050 s -- in ai.codecraft.modules.modelaccess.service.ModelConnectionServiceTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelConnectionValidatorTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.016 s -- in ai.codecraft.modules.modelaccess.service.ModelConnectionValidatorTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCostCalculatorTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in ai.codecraft.modules.modelaccess.service.ModelCostCalculatorTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCredentialRotationCoordinatorTest
+22:11:29.218 [main] WARN ai.codecraft.modules.modelaccess.service.ModelCredentialRotationCoordinator -- Model rotation candidate rejected (BusinessException)
+22:11:29.221 [main] WARN ai.codecraft.modules.modelaccess.service.ModelCredentialRotationCoordinator -- Model rotation batch unavailable (DataAccessResourceFailureException)
+22:11:29.222 [main] WARN ai.codecraft.modules.modelaccess.service.ModelCredentialRotationCoordinator -- Model rotation batch unavailable (DataAccessResourceFailureException)
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.051 s -- in ai.codecraft.modules.modelaccess.service.ModelCredentialRotationCoordinatorTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelCredentialRotationStoreTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.008 s -- in ai.codecraft.modules.modelaccess.service.ModelCredentialRotationStoreTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelInvocationServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.056 s -- in ai.codecraft.modules.modelaccess.service.ModelInvocationServiceTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelPriceCatalogTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in ai.codecraft.modules.modelaccess.service.ModelPriceCatalogTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ModelUsageNormalizerTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in ai.codecraft.modules.modelaccess.service.ModelUsageNormalizerTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ProxySecurityTest
+22:11:29.485 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:29.485 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:29.485 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.198 s -- in ai.codecraft.modules.modelaccess.service.ProxySecurityTest
+[INFO] Running ai.codecraft.modules.modelaccess.service.ProxyUsageTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in ai.codecraft.modules.modelaccess.service.ProxyUsageTest
+[INFO] Running ai.codecraft.modules.platformagent.service.PlatformCheckStoreTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.183 s -- in ai.codecraft.modules.platformagent.service.PlatformCheckStoreTest
+[INFO] Running ai.codecraft.modules.platformagent.service.PlatformCheckValidityTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.004 s -- in ai.codecraft.modules.platformagent.service.PlatformCheckValidityTest
+[INFO] Running ai.codecraft.modules.platformagent.service.PlatformDefinitionsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in ai.codecraft.modules.platformagent.service.PlatformDefinitionsTest
+[INFO] Running ai.codecraft.modules.skills.controller.SkillHttpTest
+22:11:29.860 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:29.862 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:29.862 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.153 s -- in ai.codecraft.modules.skills.controller.SkillHttpTest
+[INFO] Running ai.codecraft.modules.skills.service.SkillPackageParserTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.260 s -- in ai.codecraft.modules.skills.service.SkillPackageParserTest
+[INFO] Running ai.codecraft.modules.skills.service.SkillPackageReadTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.068 s -- in ai.codecraft.modules.skills.service.SkillPackageReadTest
+[INFO] Running ai.codecraft.modules.workspace.controller.CommandHttpTest
+22:11:30.395 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:30.395 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:30.395 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.229 s -- in ai.codecraft.modules.workspace.controller.CommandHttpTest
+[INFO] Running ai.codecraft.modules.workspace.gateway.SandboxGatewayRoutingTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.333 s -- in ai.codecraft.modules.workspace.gateway.SandboxGatewayRoutingTest
+[INFO] Running ai.codecraft.modules.workspace.gateway.WorkspaceImmutableCacheTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.043 s -- in ai.codecraft.modules.workspace.gateway.WorkspaceImmutableCacheTest
+[INFO] Running ai.codecraft.modules.workspace.model.dto.InterviewerRequestTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in ai.codecraft.modules.workspace.model.dto.InterviewerRequestTest
+[INFO] Running ai.codecraft.modules.workspace.PreparationAuthorizationTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.107 s -- in ai.codecraft.modules.workspace.PreparationAuthorizationTest
+[INFO] Running ai.codecraft.modules.workspace.service.AdminProblemStoreTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.061 s -- in ai.codecraft.modules.workspace.service.AdminProblemStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.CommandParentBoundaryTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.311 s -- in ai.codecraft.modules.workspace.service.CommandParentBoundaryTest
+[INFO] Running ai.codecraft.modules.workspace.service.CommandSnapshotProjectionTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.075 s -- in ai.codecraft.modules.workspace.service.CommandSnapshotProjectionTest
+[INFO] Running ai.codecraft.modules.workspace.service.CommandTaskCoordinatorTest
+22:11:31.432 [main] WARN ai.codecraft.modules.workspace.service.CommandTaskCoordinator -- Command task pruning remains unresolved (StatusRuntimeException)
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in ai.codecraft.modules.workspace.service.CommandTaskCoordinatorTest
+[INFO] Running ai.codecraft.modules.workspace.service.CommandTaskServiceTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.120 s -- in ai.codecraft.modules.workspace.service.CommandTaskServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.ControlPlaneAcceptanceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.269 s -- in ai.codecraft.modules.workspace.service.ControlPlaneAcceptanceTest
+[INFO] Running ai.codecraft.modules.workspace.service.DeletionRetryBudgetTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.063 s -- in ai.codecraft.modules.workspace.service.DeletionRetryBudgetTest
+[INFO] Running ai.codecraft.modules.workspace.service.DeletionStoreTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.048 s -- in ai.codecraft.modules.workspace.service.DeletionStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.EndFenceRecoveryTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.082 s -- in ai.codecraft.modules.workspace.service.EndFenceRecoveryTest
+[INFO] Running ai.codecraft.modules.workspace.service.EvaluationReportValidatorTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in ai.codecraft.modules.workspace.service.EvaluationReportValidatorTest
+[INFO] Running ai.codecraft.modules.workspace.service.EvaluationReportWorkerTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.179 s -- in ai.codecraft.modules.workspace.service.EvaluationReportWorkerTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExecutionAdmissionTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.216 s -- in ai.codecraft.modules.workspace.service.ExecutionAdmissionTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseChallengeStoreTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.108 s -- in ai.codecraft.modules.workspace.service.ExerciseChallengeStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseDataServiceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in ai.codecraft.modules.workspace.service.ExerciseDataServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseModelServiceTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.076 s -- in ai.codecraft.modules.workspace.service.ExerciseModelServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseReportServiceTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.068 s -- in ai.codecraft.modules.workspace.service.ExerciseReportServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseReportStoreTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.220 s -- in ai.codecraft.modules.workspace.service.ExerciseReportStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.ExerciseRequirementsServiceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.004 s -- in ai.codecraft.modules.workspace.service.ExerciseRequirementsServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.FeedbackStoreTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.141 s -- in ai.codecraft.modules.workspace.service.FeedbackStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.FinalizationStoreTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.177 s -- in ai.codecraft.modules.workspace.service.FinalizationStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.FinalVerificationPolicyTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in ai.codecraft.modules.workspace.service.FinalVerificationPolicyTest
+[INFO] Running ai.codecraft.modules.workspace.service.InterviewerContextCollectorTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.216 s -- in ai.codecraft.modules.workspace.service.InterviewerContextCollectorTest
+[INFO] Running ai.codecraft.modules.workspace.service.InterviewerStoreTest
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.030 s -- in ai.codecraft.modules.workspace.service.InterviewerStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.InterviewerWorkerTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.140 s -- in ai.codecraft.modules.workspace.service.InterviewerWorkerTest
+[INFO] Running ai.codecraft.modules.workspace.service.LifecycleConvergenceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.093 s -- in ai.codecraft.modules.workspace.service.LifecycleConvergenceTest
+[INFO] Running ai.codecraft.modules.workspace.service.PreparationReceiptValidatorTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.042 s -- in ai.codecraft.modules.workspace.service.PreparationReceiptValidatorTest
+[INFO] Running ai.codecraft.modules.workspace.service.ProblemChallengePublicationTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.062 s -- in ai.codecraft.modules.workspace.service.ProblemChallengePublicationTest
+[INFO] Running ai.codecraft.modules.workspace.service.PublicationConcurrencyTest
+[WARNING] Tests run: 1, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0 s -- in ai.codecraft.modules.workspace.service.PublicationConcurrencyTest
+[INFO] Running ai.codecraft.modules.workspace.service.ReportDispatchFenceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.065 s -- in ai.codecraft.modules.workspace.service.ReportDispatchFenceTest
+[INFO] Running ai.codecraft.modules.workspace.service.ReportEvidenceCollectorTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.154 s -- in ai.codecraft.modules.workspace.service.ReportEvidenceCollectorTest
+[INFO] Running ai.codecraft.modules.workspace.service.ReportPdfRendererTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.357 s -- in ai.codecraft.modules.workspace.service.ReportPdfRendererTest
+[INFO] Running ai.codecraft.modules.workspace.service.ReportTimelineReaderTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.114 s -- in ai.codecraft.modules.workspace.service.ReportTimelineReaderTest
+[INFO] Running ai.codecraft.modules.workspace.service.SandboxRoutingTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.067 s -- in ai.codecraft.modules.workspace.service.SandboxRoutingTest
+[INFO] Running ai.codecraft.modules.workspace.service.StorageCapacityDeliveryTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.105 s -- in ai.codecraft.modules.workspace.service.StorageCapacityDeliveryTest
+[INFO] Running ai.codecraft.modules.workspace.service.StorageCapacityServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in ai.codecraft.modules.workspace.service.StorageCapacityServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.StorageCapacityStoreTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.027 s -- in ai.codecraft.modules.workspace.service.StorageCapacityStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.SystemTaskAdmissionTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.043 s -- in ai.codecraft.modules.workspace.service.SystemTaskAdmissionTest
+[INFO] Running ai.codecraft.modules.workspace.service.TaskEventTransportTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.317 s -- in ai.codecraft.modules.workspace.service.TaskEventTransportTest
+[INFO] Running ai.codecraft.modules.workspace.service.TaskStreamPublisherTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in ai.codecraft.modules.workspace.service.TaskStreamPublisherTest
+[INFO] Running ai.codecraft.modules.workspace.service.TerminalGatewayTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.844 s -- in ai.codecraft.modules.workspace.service.TerminalGatewayTest
+[INFO] Running ai.codecraft.modules.workspace.service.TerminalStoreTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.063 s -- in ai.codecraft.modules.workspace.service.TerminalStoreTest
+[INFO] Running ai.codecraft.modules.workspace.service.TerminalTransportTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.120 s -- in ai.codecraft.modules.workspace.service.TerminalTransportTest
+[INFO] Running ai.codecraft.modules.workspace.service.TestTaskStopRetentionTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.058 s -- in ai.codecraft.modules.workspace.service.TestTaskStopRetentionTest
+[INFO] Running ai.codecraft.modules.workspace.service.WorkspaceBatchCodecTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in ai.codecraft.modules.workspace.service.WorkspaceBatchCodecTest
+[INFO] Running ai.codecraft.modules.workspace.service.WorkspaceHistoryLedgerTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.061 s -- in ai.codecraft.modules.workspace.service.WorkspaceHistoryLedgerTest
+[INFO] Running ai.codecraft.modules.workspace.service.WorkspaceHistoryServiceTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.151 s -- in ai.codecraft.modules.workspace.service.WorkspaceHistoryServiceTest
+[INFO] Running ai.codecraft.modules.workspace.service.WorkspaceMaintenanceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.090 s -- in ai.codecraft.modules.workspace.service.WorkspaceMaintenanceTest
+[INFO] Running ai.codecraft.modules.workspace.stream.TerminalLeaseTest
+22:11:37.642 [main] WARN ai.codecraft.modules.workspace.stream.TerminalConnections -- Terminal lease release unavailable; expiry will reclaim slot
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.056 s -- in ai.codecraft.modules.workspace.stream.TerminalLeaseTest
+[INFO] Running ai.codecraft.modules.workspace.WorkspaceBatchCodecTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.240 s -- in ai.codecraft.modules.workspace.WorkspaceBatchCodecTest
+[INFO] Running ai.codecraft.modules.workspace.WorkspaceJsonBoundaryTest
+22:11:38.322 [main] INFO org.springframework.mock.web.MockServletContext -- Initializing Spring TestDispatcherServlet ''
+22:11:38.322 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Initializing Servlet ''
+22:11:38.322 [main] INFO org.springframework.test.web.servlet.TestDispatcherServlet -- Completed initialization in 0 ms
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.571 s -- in ai.codecraft.modules.workspace.WorkspaceJsonBoundaryTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 573, Failures: 0, Errors: 0, Skipped: 2
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  57.473 s
+[INFO] Finished at: 2026-11-22T22:11:38+08:00
+[INFO] ------------------------------------------------------------------------
+Java lint + quick behavior: 61.76s
+Quick verification: 61.91s (target 30s; hard timeout 180s).
+Warning: quick verification exceeded the 30s performance target, but remains within the 180s hard timeout. Check machine load, caches and per-group timings.

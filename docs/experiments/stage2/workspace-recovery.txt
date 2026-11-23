@@ -1,0 +1,92 @@
+Reusing codecraft/cart-total:local-0f64d8f862a28754dac8b7f4d9953c08463855a001afa8a6a02d7828aec9cf6c
+{"name":"isolation","elapsedMs":576,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":215,"retainedLogBytes":215,"metrics":"memory.peak=139059200\npids.peak=6\ncpu.stat=usage_usec 207720\nuser_usec 12463\nsystem_usec 195257\nnice_usec 0\nnr_periods 2\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n0\t/work\n0\t/tmp"}
+{"name":"initial","elapsedMs":7773,"exitCode":1,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":9319,"retainedLogBytes":9319,"metrics":"memory.peak=168738816\npids.peak=38\ncpu.stat=usage_usec 7378955\nuser_usec 6751882\nsystem_usec 627073\nnice_usec 0\nnr_periods 74\nnr_throttled 72\nthrottled_usec 7578096\nnr_bursts 0\nburst_usec 0\n52\t/work\n0\t/tmp"}
+{"name":"reference","elapsedMs":8149,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":2963,"retainedLogBytes":2963,"metrics":"memory.peak=168513536\npids.peak=38\ncpu.stat=usage_usec 7699294\nuser_usec 6935662\nsystem_usec 763631\nnice_usec 0\nnr_periods 77\nnr_throttled 76\nthrottled_usec 7454179\nnr_bursts 0\nburst_usec 0\n44\t/work\n0\t/tmp"}
+{"name":"log-overflow","elapsedMs":365,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":true,"logBytes":1110016,"retainedLogBytes":1048576,"metrics":null}
+{"name":"deadline","elapsedMs":2348,"exitCode":137,"oomKilled":false,"timedOut":true,"logExceeded":false,"logBytes":0,"retainedLogBytes":0,"metrics":null}
+Reusing codecraft/cart-total:local-65bed095a494ea003c65e8755c817c113f787cbca818269522a58a9144b20907
+{"name":"isolation","elapsedMs":588,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":218,"retainedLogBytes":218,"metrics":"memory.peak=139108352\npids.peak=6\ncpu.stat=usage_usec 226109\nuser_usec 23801\nsystem_usec 202308\nnice_usec 0\nnr_periods 3\nnr_throttled 1\nthrottled_usec 3234\nnr_bursts 0\nburst_usec 0\n0\t/work\n0\t/tmp"}
+{"name":"initial","elapsedMs":8220,"exitCode":1,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":16756,"retainedLogBytes":16756,"metrics":"memory.peak=169861120\npids.peak=38\ncpu.stat=usage_usec 7743735\nuser_usec 6903054\nsystem_usec 840680\nnice_usec 0\nnr_periods 78\nnr_throttled 77\nthrottled_usec 7961818\nnr_bursts 0\nburst_usec 0\n68\t/work\n0\t/tmp"}
+{"name":"reference","elapsedMs":7988,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":2971,"retainedLogBytes":2971,"metrics":"memory.peak=173039616\npids.peak=38\ncpu.stat=usage_usec 7591316\nuser_usec 6900836\nsystem_usec 690480\nnice_usec 0\nnr_periods 76\nnr_throttled 74\nthrottled_usec 7838026\nnr_bursts 0\nburst_usec 0\n48\t/work\n0\t/tmp"}
+{"name":"log-overflow","elapsedMs":382,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":true,"logBytes":1105920,"retainedLogBytes":1048576,"metrics":null}
+{"name":"deadline","elapsedMs":2339,"exitCode":137,"oomKilled":false,"timedOut":true,"logExceeded":false,"logBytes":0,"retainedLogBytes":0,"metrics":null}
+Validated cart-total-challenge@1.0.0; receipt: D:\hot\prototype\CodeCraft-AI\.runtime\cc-tracer-10616-ae82dee2\publication-evidence\challenge\receipt.json
+Validated cart-total@1.1.0; receipt: D:\hot\prototype\CodeCraft-AI\.runtime\cc-tracer-10616-ae82dee2\publication-evidence\receipt.json
+Local publication artifact: D:\hot\prototype\CodeCraft-AI\.runtime\cc-tracer-10616-ae82dee2\problem-publication.json
+Local Docker image ID only; not a cross-host publication.
+Reusing codecraft/sandbox:local-b6db4ea697889a7512f2c514711d4c3b88772d134ddb83c22516c515eba2d2ac
+Reusing codecraft/java:local-a292ce82e83d7a282d37bd46760c6e732f98d3d32e3a098374b76ee9579176f2
+ Volume cc-tracer-10616-ae82dee2_postgres-data Creating 
+ Volume cc-tracer-10616-ae82dee2_postgres-data Created 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Creating 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Created 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Starting 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Started 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Waiting 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Healthy 
+CREATE DATABASE
+CREATE DATABASE
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Detecting the operating system and CPU architecture
+[INFO] ------------------------------------------------------------------------
+[INFO] os.detected.name: linux
+[INFO] os.detected.arch: x86_64
+[INFO] os.detected.bitness: 64
+[INFO] os.detected.version: 6.18
+[INFO] os.detected.version.major: 6
+[INFO] os.detected.version.minor: 18
+[INFO] os.detected.release: ubuntu
+[INFO] os.detected.release.version: 24.04
+[INFO] os.detected.release.like.ubuntu: true
+[INFO] os.detected.release.like.debian: true
+[INFO] os.detected.classifier: linux-x86_64
+[INFO] 
+[INFO] ------------------------< ai.codecraft:server >-------------------------
+[INFO] Building server 0.1.0-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- failsafe:3.5.6:integration-test (default-cli) @ server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running ai.codecraft.modules.workspace.WorkspaceCrashRecoveryIT
+Standard Commons Logging discovery in action with spring-jcl: please remove commons-logging.jar from classpath in order to avoid potential conflicts
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 64.67 s -- in ai.codecraft.modules.workspace.WorkspaceCrashRecoveryIT
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --- failsafe:3.5.6:verify (default-cli) @ server ---
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  01:30 min
+[INFO] Finished at: 2026-11-22T14:21:55Z
+[INFO] ------------------------------------------------------------------------
+ Container cc-tracer-10616-ae82dee2-java-1 Stopping 
+ Container cc-tracer-10616-ae82dee2-java-1 Stopped 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Stopping 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Stopped 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Stopping 
+ Container cc-tracer-10616-ae82dee2-java-1 Stopping 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Stopped 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Removing 
+ Container cc-tracer-10616-ae82dee2-java-1 Stopped 
+ Container cc-tracer-10616-ae82dee2-java-1 Removing 
+ Container cc-tracer-10616-ae82dee2-sandbox-1 Removed 
+ Container cc-tracer-10616-ae82dee2-java-1 Removed 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Stopping 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Stopped 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Removing 
+ Container cc-tracer-10616-ae82dee2-postgres-1 Removed 
+ Volume cc-tracer-10616-ae82dee2_sandbox-data Removing 
+ Volume cc-tracer-10616-ae82dee2_postgres-data Removing 
+ Volume cc-tracer-10616-ae82dee2_postgres-data Removed 
+ Volume cc-tracer-10616-ae82dee2_sandbox-data Removed 
+Real tracer suite passed. Logs: D:\hot\prototype\CodeCraft-AI\.runtime\cc-tracer-10616-ae82dee2

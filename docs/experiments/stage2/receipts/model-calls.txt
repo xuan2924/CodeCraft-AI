@@ -1,0 +1,9 @@
+fixture-proposal 0 first
+fixture-finish
+fixture-proposal 1 second
+fixture-proposal 1 second
+fixture-stream
+fixture-proposal 2 third
+fixture-proposal 2 third
+fixture-proposal 3 revoked
+fixture-test 4

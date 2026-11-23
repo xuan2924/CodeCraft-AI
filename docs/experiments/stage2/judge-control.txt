@@ -1,0 +1,2 @@
+registered-shell exit=2 output=|: line 0: syntax error: unexpected end of file (expecting ")")
+direct-sha256sum exit=0 output=2e7f1f7a9dd3f82765d297d667234b91f8a68fa534bc7e6a6a04c77ffee12376  -

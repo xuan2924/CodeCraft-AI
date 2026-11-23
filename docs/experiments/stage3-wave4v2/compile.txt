@@ -1,0 +1,8 @@
+[ERROR] src\test\java\ai\codecraft\modules\copilot\service\InterviewEvidenceIT.java:[116,29] (indentation) Indentation: 'if' 子元素缩进了20个缩进符，应为24个。
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-checkstyle-plugin:3.6.0:check (default) on project server: You have 1 Checkstyle violation. -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

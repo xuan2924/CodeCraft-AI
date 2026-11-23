@@ -1,0 +1,1 @@
+{"call":1,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":2097,"input":1544,"output":93,"total":1637,"toolRejected":true,"rejectedName":"read","rejectedKind":"path_not_allowed","reason":"MODEL_INVALID_RESPONSE","elapsedMs":629}

@@ -1,0 +1,89 @@
+{
+  "source" : "DETERMINISTIC_SCRIPTED_BASELINE",
+  "failureStageCounts" : {
+    "PLANNING" : 0,
+    "CONTEXT" : 0,
+    "TOOL_CONTRACT" : 0,
+    "EXECUTION_ENV" : 0
+  },
+  "A_serial" : {
+    "rounds" : 5,
+    "parentRequestBytes" : 21947,
+    "wallMs" : 1954,
+    "peakReads" : 1,
+    "readWindows" : 4,
+    "familyModelCalls" : 5,
+    "familyToolSteps" : 4,
+    "familyTotalRequestBytes" : 98285,
+    "familyTotalResponseBytes" : 654,
+    "familyEstimatedTokens" : 32164,
+    "unknownUsageCalls" : 5,
+    "budgetConserved" : true,
+    "completedWithinBudget" : true
+  },
+  "A_parallel" : {
+    "rounds" : 2,
+    "parentRequestBytes" : 21779,
+    "wallMs" : 942,
+    "peakReads" : 4,
+    "readWindows" : 1,
+    "familyModelCalls" : 2,
+    "familyToolSteps" : 4,
+    "familyTotalRequestBytes" : 39054,
+    "familyTotalResponseBytes" : 489,
+    "familyEstimatedTokens" : 12898,
+    "unknownUsageCalls" : 2,
+    "budgetConserved" : true,
+    "completedWithinBudget" : true
+  },
+  "B_main" : {
+    "rounds" : 4,
+    "parentRequestBytes" : 16948,
+    "wallMs" : 1515,
+    "peakReads" : 1,
+    "readWindows" : 3,
+    "familyModelCalls" : 4,
+    "familyToolSteps" : 3,
+    "familyTotalRequestBytes" : 68538,
+    "familyTotalResponseBytes" : 509,
+    "familyEstimatedTokens" : 22619,
+    "unknownUsageCalls" : 4,
+    "budgetConserved" : true,
+    "completedWithinBudget" : true
+  },
+  "B_explore" : {
+    "parentRequestBytes" : 4005,
+    "children" : 3,
+    "familyModelCalls" : 8,
+    "familyToolSteps" : 6,
+    "familyTotalRequestBytes" : 77977,
+    "familyTotalResponseBytes" : 1215,
+    "familyEstimatedTokens" : 26537,
+    "unknownUsageCalls" : 8,
+    "budgetConserved" : true,
+    "completedWithinBudget" : true
+  },
+  "B_parentBytesSaved" : 12943,
+  "C_micro" : {
+    "short" : {
+      "offEstimatedInputTokens" : 7214,
+      "onRequestBytes" : 21243,
+      "offRequestBytes" : 21243,
+      "onEstimatedInputTokens" : 7214,
+      "requests" : 2
+    },
+    "long" : {
+      "offEstimatedInputTokens" : 23360,
+      "onRequestBytes" : 59685,
+      "offRequestBytes" : 70305,
+      "onEstimatedInputTokens" : 19784,
+      "requests" : 5
+    }
+  },
+  "D_recovery" : {
+    "recoveredRevisionConflicts" : 0,
+    "steerInterruptions" : 1,
+    "askRounds" : 3,
+    "revisedWritesApplied" : 1
+  }
+}

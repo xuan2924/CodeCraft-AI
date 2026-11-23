@@ -1,0 +1,108 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.56kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/maven:3.9.15-eclipse-temurin-21@sha256:d6e32a254897415a445654a3c43c30fbc731a4d946cf5c66d1cb9184141c20c1
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/8] FROM docker.io/library/maven:3.9.15-eclipse-temurin-21@sha256:d6e32a254897415a445654a3c43c30fbc731a4d946cf5c66d1cb9184141c20c1
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 11.29kB done
+#5 DONE 0.0s
+
+#6 [3/8] RUN mkdir -p /tmp/compiler-classes /opt/contract     && javac --add-exports jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED         --add-exports jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED         --add-exports jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED         -d /tmp/compiler-classes /tmp/compiler-adapter/JavacEvidence.java     && jar --create --file /opt/contract/compilation.jar -C /tmp/compiler-classes .     && cp /tmp/compiler-adapter/javac /opt/contract/javac && chmod 0555 /opt/contract/javac     && rm -rf /tmp/compiler-adapter /tmp/compiler-classes
+#6 CACHED
+
+#7 [5/8] COPY acceptance /opt/acceptance
+#7 CACHED
+
+#8 [7/8] RUN mvn -B -ntp -f /opt/contract/pom.xml -Dmaven.repo.local=/opt/maven-repository     -Dcandidate.sources=/opt/initial/src/main/java -Dacceptance.sources=/opt/acceptance     -Dbuild.output=/tmp/warmup -Dmaven.test.failure.ignore=true test     && rm -rf /tmp/warmup && chmod -R a+rX /opt
+#8 CACHED
+
+#9 [2/8] COPY execution /tmp/compiler-adapter
+#9 CACHED
+
+#10 [4/8] COPY initial/pom.xml /opt/contract/pom.xml
+#10 CACHED
+
+#11 [6/8] COPY initial/src /opt/initial/src
+#11 CACHED
+
+#12 [8/8] WORKDIR /work
+#12 CACHED
+
+#13 exporting to image
+#13 exporting layers done
+#13 writing image sha256:ad9778ee8e646141f1527034fb630e90a19dad71e44f643c21b6683e236c1777 done
+#13 naming to docker.io/codecraft/cart-total:local-cc149a56fe85eb479a45b9b0f5e08cdc76fa7bf1695aabec1490b213c7193dba done
+#13 DONE 0.0s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/38fsg7zp81xuyv1kuburskp5z
+{"name":"isolation","elapsedMs":555,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":215,"retainedLogBytes":215,"metrics":"memory.peak=139112448\npids.peak=6\ncpu.stat=usage_usec 193148\nuser_usec 20119\nsystem_usec 173029\nnice_usec 0\nnr_periods 2\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n0\t/work\n0\t/tmp"}
+{"name":"initial","elapsedMs":8465,"exitCode":1,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":10781,"retainedLogBytes":10781,"metrics":"memory.peak=290787328\npids.peak=45\ncpu.stat=usage_usec 7834250\nuser_usec 6941840\nsystem_usec 892409\nnice_usec 0\nnr_periods 80\nnr_throttled 77\nthrottled_usec 7875906\nnr_bursts 0\nburst_usec 0\n80\t/work\n0\t/tmp"}
+{"name":"reference","elapsedMs":8190,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":3077,"retainedLogBytes":3077,"metrics":"memory.peak=170864640\npids.peak=45\ncpu.stat=usage_usec 7678769\nuser_usec 6921595\nsystem_usec 757173\nnice_usec 0\nnr_periods 78\nnr_throttled 76\nthrottled_usec 7896651\nnr_bursts 0\nburst_usec 0\n72\t/work\n0\t/tmp"}
+{"name":"log-overflow","elapsedMs":370,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":true,"logBytes":1073152,"retainedLogBytes":1048576,"metrics":null}
+{"name":"deadline","elapsedMs":2370,"exitCode":137,"oomKilled":false,"timedOut":true,"logExceeded":false,"logBytes":0,"retainedLogBytes":0,"metrics":null}
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.56kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/maven:3.9.15-eclipse-temurin-21@sha256:d6e32a254897415a445654a3c43c30fbc731a4d946cf5c66d1cb9184141c20c1
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/8] FROM docker.io/library/maven:3.9.15-eclipse-temurin-21@sha256:d6e32a254897415a445654a3c43c30fbc731a4d946cf5c66d1cb9184141c20c1
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 13.70kB done
+#5 DONE 0.0s
+
+#6 [4/8] COPY initial/pom.xml /opt/contract/pom.xml
+#6 CACHED
+
+#7 [5/8] COPY acceptance /opt/acceptance
+#7 CACHED
+
+#8 [6/8] COPY initial/src /opt/initial/src
+#8 CACHED
+
+#9 [2/8] COPY execution /tmp/compiler-adapter
+#9 CACHED
+
+#10 [3/8] RUN mkdir -p /tmp/compiler-classes /opt/contract     && javac --add-exports jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED         --add-exports jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED         --add-exports jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED         -d /tmp/compiler-classes /tmp/compiler-adapter/JavacEvidence.java     && jar --create --file /opt/contract/compilation.jar -C /tmp/compiler-classes .     && cp /tmp/compiler-adapter/javac /opt/contract/javac && chmod 0555 /opt/contract/javac     && rm -rf /tmp/compiler-adapter /tmp/compiler-classes
+#10 CACHED
+
+#11 [7/8] RUN mvn -B -ntp -f /opt/contract/pom.xml -Dmaven.repo.local=/opt/maven-repository     -Dcandidate.sources=/opt/initial/src/main/java -Dacceptance.sources=/opt/acceptance     -Dbuild.output=/tmp/warmup -Dmaven.test.failure.ignore=true test     && rm -rf /tmp/warmup && chmod -R a+rX /opt
+#11 CACHED
+
+#12 [8/8] WORKDIR /work
+#12 CACHED
+
+#13 exporting to image
+#13 exporting layers done
+#13 writing image sha256:14a12f8576280ab1ea412903877dbe21027bc7c276932f58bbd54664623dd7f8 done
+#13 naming to docker.io/codecraft/cart-total:local-d9405f229e48dc91b88ca8b1aa5e8010acffcee2b83960994fdb4ef5f0d69e39 done
+#13 DONE 0.0s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/840qhjakos0vd28fsxly8yen4
+{"name":"isolation","elapsedMs":598,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":215,"retainedLogBytes":215,"metrics":"memory.peak=138268672\npids.peak=6\ncpu.stat=usage_usec 254031\nuser_usec 23449\nsystem_usec 230582\nnice_usec 0\nnr_periods 3\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n0\t/work\n0\t/tmp"}
+{"name":"initial","elapsedMs":8613,"exitCode":1,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":15811,"retainedLogBytes":15811,"metrics":"memory.peak=285081600\npids.peak=45\ncpu.stat=usage_usec 8089389\nuser_usec 7319874\nsystem_usec 769515\nnice_usec 0\nnr_periods 82\nnr_throttled 79\nthrottled_usec 7895225\nnr_bursts 0\nburst_usec 0\n92\t/work\n0\t/tmp"}
+{"name":"reference","elapsedMs":8501,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":false,"logBytes":3080,"retainedLogBytes":3080,"metrics":"memory.peak=166813696\npids.peak=45\ncpu.stat=usage_usec 7703547\nuser_usec 7020333\nsystem_usec 683214\nnice_usec 0\nnr_periods 77\nnr_throttled 76\nthrottled_usec 8272867\nnr_bursts 0\nburst_usec 0\n76\t/work\n0\t/tmp"}
+{"name":"log-overflow","elapsedMs":385,"exitCode":0,"oomKilled":false,"timedOut":false,"logExceeded":true,"logBytes":1114112,"retainedLogBytes":1048576,"metrics":null}
+{"name":"deadline","elapsedMs":2348,"exitCode":137,"oomKilled":false,"timedOut":true,"logExceeded":false,"logBytes":0,"retainedLogBytes":0,"metrics":null}
+Validated sliding-window-rate-limiter-challenge@1.0.0; receipt: D:\hot\prototype\CodeCraft-AI\docs\experiments\stage2\validation\challenge\receipt.json
+Validated sliding-window-rate-limiter@1.0.0; receipt: D:\hot\prototype\CodeCraft-AI\docs\experiments\stage2\validation\receipt.json
