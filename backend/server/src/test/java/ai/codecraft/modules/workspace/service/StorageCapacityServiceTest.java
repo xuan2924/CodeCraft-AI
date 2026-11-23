@@ -35,6 +35,16 @@ class StorageCapacityServiceTest {
     }
 
     @Test
+    void lightAdmissionUsesHealthyCacheButMeasuresOnMiss() {
+        var fixture = new Fixture();
+        when(fixture.store.cachedMeasurement("session", "exercise")).thenReturn(new StorageMeasurement("exercise", "A".repeat(26), 1, 0, true)).thenReturn(null);
+        assertEquals(true, fixture.service.admit("session", "exercise", StorageMeasurement::cached));
+        verifyNoInteractions(fixture.sandbox);
+        assertEquals(false, fixture.service.admit("session", "exercise", StorageMeasurement::cached));
+        verify(fixture.sandbox).measureStorage(fixture.scope);
+    }
+
+    @Test
     void heavyAdmissionAlwaysCalibratesEvenWithAHealthyCache() {
         var fixture = new Fixture();
         when(fixture.store.cachedMeasurement("session", "exercise")).thenReturn(new StorageMeasurement("exercise", "A".repeat(26), 1, 0, true));

@@ -30,6 +30,8 @@ if (workspaceTestOption !== undefined && (!workspaceMode || !boundaryOnly || !/^
   throw new Error('--workspace-test requires --workspace --boundary-only and method names joined by +');
 }
 const copilotTests = process.argv.includes('--copilot-tests');
+const interviewLive = process.argv.includes('--interview-live');
+if (interviewLive && !copilotTests) throw new Error('--interview-live requires --copilot-tests');
 const copilotBrowser = process.argv.includes('--copilot-browser');
 const copilotRecovery = process.argv.includes('--copilot-recovery');
 const workspaceBrowser = workspaceMode && !boundaryOnly && !copilotBrowser && !skillsBrowser;
@@ -44,7 +46,8 @@ if (copilotRecovery && (!workspaceMode || !boundaryOnly || identityMode || smoke
 if (copilotBrowser && (!workspaceMode || identityMode || smoke || boundaryOnly || workspaceTest || copilotTests || process.argv.includes('--workspace-recovery-only'))) {
   throw new Error('--copilot-browser requires --workspace without other suite selections');
 }
-const liveCredential = process.env.DEEPSEEK ?? process.env.DeepSeek;
+const liveCredential = interviewLive ? process.env.DeepSeek : process.env.DEEPSEEK ?? process.env.DeepSeek;
+if (interviewLive) { delete process.env.DeepSeek; delete process.env.DEEPSEEK; } // Only the paid host JVM receives it, not compose/build/containers.
 if (copilotTests && (!workspaceMode || !boundaryOnly || workspaceTest || process.argv.includes('--workspace-recovery-only'))) {
   throw new Error('--copilot-tests requires --workspace --boundary-only without other test selections');
 }
@@ -255,7 +258,7 @@ let failure;
 try {
   run('docker', ['info'], { stdio: 'ignore' });
   await configureBrowserModels();
-  if (workspaceMode) run(process.execPath, ['scripts/publish-problem.mjs', 'problems/cart-total/1.1.0',
+  if (workspaceMode) run(process.execPath, ['scripts/publish-problem.mjs', interviewLive ? 'problems/sliding-window-rate-limiter/1.0.0' : 'problems/cart-total/1.1.0',
     join(directory, 'publication-evidence'), values.PROBLEM_PUBLICATION_FILE]);
   Object.assign(composeEnv, await prepareContainerInputs(values.PROBLEM_PUBLICATION_FILE));
   composeEnv.SANDBOX_IMAGE = await buildSandboxImage();
@@ -279,7 +282,10 @@ try {
     compose(['exec', '-T', 'postgres', 'psql', '-U', values.POSTGRES_USER, '-d', values.POSTGRES_DB,
       '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE DATABASE workspace_boundary']);
     if (copilotTests) {
-      await linuxJavaTests({ directory, project, values, database: 'workspace_boundary', mode: 'copilot', test: 'CopilotWorkspaceIT' });
+      if (interviewLive) {
+        const { interviewEvidence } = await import('./test-support/interview-evidence.mjs');
+        await interviewEvidence({ values, composeArgs, composeEnv, key: liveCredential });
+      } else await linuxJavaTests({ directory, project, values, database: 'workspace_boundary', mode: 'copilot', test: 'CopilotWorkspaceIT' });
       const remaining = run('docker', ['ps', '-aq', '--filter', `label=codecraft.execution.volume=${project}_sandbox-data`],
         { encoding: 'utf8', stdio: 'pipe' }).stdout.trim();
       assert.equal(remaining, '', 'Completed/stopped Copilot tests must leave no execution containers');

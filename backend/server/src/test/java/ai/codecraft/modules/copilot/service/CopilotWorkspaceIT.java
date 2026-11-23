@@ -51,17 +51,17 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 class CopilotWorkspaceIT {
     private static final String SOURCE = "src/main/java/interview/CartTotal.java";
     @LocalServerPort private int port;
-    @Autowired private JdbcTemplate jdbc;
-    @Autowired @Qualifier("workspaceJson") private ObjectMapper json;
-    @Autowired private IdentitySecrets secrets;
-    @Autowired private ModelConnectionService connections;
-    @Autowired private ModelConfigurationService models;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired @Qualifier("workspaceJson") ObjectMapper json;
+    @Autowired IdentitySecrets secrets;
+    @Autowired ModelConnectionService connections;
+    @Autowired ModelConfigurationService models;
     @Autowired private ModelCheckService checks;
-    @Autowired private ExerciseModelService selection;
-    @MockitoSpyBean private ModelCallDriver driver;
-    private HttpClient http;
-    private String token;
-    private String csrf;
+    @Autowired ExerciseModelService selection;
+    @MockitoSpyBean ModelCallDriver driver;
+    HttpClient http;
+    String token;
+    String csrf;
 
     @DynamicPropertySource
     static void ephemeralWrappingKey(DynamicPropertyRegistry registry) {
@@ -159,7 +159,7 @@ class CopilotWorkspaceIT {
 
     private boolean terminal(String state) { return List.of("STOPPED", "SUCCEEDED", "FAILED", "INTERRUPTED", "PAUSED").contains(state); }
 
-    private JsonNode await(String path, Predicate<JsonNode> predicate) throws Exception {
+    JsonNode await(String path, Predicate<JsonNode> predicate) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
         while (true) {
             JsonNode value = request("GET", path, null, null, null, 200);
@@ -169,7 +169,7 @@ class CopilotWorkspaceIT {
         }
     }
 
-    private JsonNode request(String method, String path, Object body, String key, String credential, int expected) throws Exception {
+    JsonNode request(String method, String path, Object body, String key, String credential, int expected) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(15))
             .header("Cookie", "codecraft_session=" + token).header("Origin", "http://localhost:5173").header("X-CSRF-TOKEN", csrf);
         if (key != null) builder.header("Idempotency-Key", key);

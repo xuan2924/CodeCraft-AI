@@ -921,6 +921,94 @@ class CopilotPersistenceIT {
             .hashString(content, java.nio.charset.StandardCharsets.UTF_8).toString());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void writeWithFileEvidenceAfterAnotherRevision(boolean externalB) throws Exception {
+        var w = new ProposalWorkspace();
+        String a = "src/A.java", b = ProposalWorkspace.PATH;
+        var disk = Files.createTempFile("evidence-B-", ".java");
+        try {
+            Files.writeString(disk, w.source);
+            var base = files.find(SESSION, exercise);
+            when(files.find(SESSION, exercise)).thenAnswer(i -> new ExerciseResponse(exercise, base.problemVersionId(), w.instance,
+                base.preparationOperationId(), "ACTIVE", Long.toString(w.revision), "1", List.of(a, b), base.startedAt(), base.deadlineAt(),
+                "UNAVAILABLE_NOT_IMPLEMENTED", null, null, null, null, null, clock.instant()));
+            when(files.read(SESSION, exercise, a)).thenAnswer(i -> observedFile(w.instance, Long.toString(w.revision), a, "A" + w.revision));
+            when(files.read(SESSION, exercise, b)).thenAnswer(i -> observedFile(w.instance, Long.toString(w.revision), b, Files.readString(disk)));
+            doAnswer(i -> { var receipt = w.apply(i.getArgument(0)); Files.writeString(disk, w.source); return receipt; }).when(sandbox).apply(any());
+            var readA = ToolExecutionRequest.builder().id("read-a").name("read").arguments(json.writeValueAsString(Map.of("path", a))).build();
+            var readB = ToolExecutionRequest.builder().id("read-b").name("read").arguments(json.writeValueAsString(Map.of("path", b))).build();
+            var readNewA = ToolExecutionRequest.builder().id("refresh-a").name("read").arguments(readA.arguments()).build();
+            var writeB = ToolExecutionRequest.builder().id("write-b").name("write").arguments(json.writeValueAsString(Map.of("path", b, "content", "agent write"))).build();
+            var task = startTask(SESSION, exercise, CONTROL, "paired", "Inspect A and B", true, measurement);
+            var round = new AtomicInteger();
+            when(driver.call(any(), any(), any(), anyInt(), any())).thenAnswer(i -> {
+                var answer = switch (round.getAndIncrement()) {
+                    case 0 -> AiMessage.from(List.of(readA, readB));
+                    case 1 -> {
+                        assertThat(repository.observedDigest(task.id(), b)).isEqualTo(w.file().contentSha256());
+                        w.revision++;
+                        if (externalB) { w.source = "external edit"; Files.writeString(disk, w.source); }
+                        sql.getMapper(WorkspaceWriteRepository.class).observed(exercise, w.revision, json.writeValueAsString(List.of(a, b)));
+                        yield AiMessage.from(List.of(readNewA));
+                    }
+                    case 2 -> { assertThat(repository.planningRevision(task.id())).isEqualTo("2"); yield AiMessage.from(List.of(writeB)); }
+                    default -> AiMessage.from("Done");
+                };
+                return new ModelCallResultDTO(ChatResponse.builder().aiMessage(answer).build(), 100);
+            });
+            runner.run(task.id(), UUID.randomUUID().toString());
+            var offered = proposals.list(SESSION, task.id(), 0).items();
+            if (externalB) {
+                assertThat(offered).isEmpty();
+                assertThat(jdbc.queryForObject("SELECT outcome_code FROM copilot_tool WHERE task_id=?::uuid AND call_id='write-b'", String.class, task.id())).isEqualTo("CONFLICT");
+                assertThat(w.applies.get()).isZero(); assertThat(Files.readString(disk)).isEqualTo("external edit");
+            } else {
+                assertThat(offered).hasSize(1);
+                proposals.decide(SESSION, offered.getFirst().id(), CONTROL, "approve-b", new CopilotProposalDecisionRequest("APPROVE", null), measurement);
+                writeCoordinator.recover(); proposals.recoverTask(task.id());
+                assertThat(w.applies.get()).isOne(); assertThat(Files.readString(disk)).isEqualTo("agent write");
+            }
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM copilot_tool WHERE task_id=?::uuid AND call_id='read-b' AND outcome_code='OK'", Integer.class, task.id())).isOne();
+        } finally { Files.deleteIfExists(disk); }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "INTERVIEW_STOP_DOCKER_FIXTURE", matches = "1")
+    void stopAcceptancePrecedesPhysicalFixtureRelease() throws Exception {
+        var worker = new TestExecution();
+        var task = childExecutions.accept(SESSION, exercise, "manual-stop-probe", CONTROL, new StartTestRequest("1", "base"), measurement);
+        testCoordinator.observe(task);
+        var id = dockerFixtureCommand("run", "--pull=never", "-d", "--network=none", "alpine:3.21", "sleep", "120");
+        assertThat(id).matches("[0-9a-f]{64}");
+        boolean[] removed = {false};
+        try {
+            doAnswer(i -> {
+                dockerFixtureCommand("rm", "-f", id); removed[0] = true;
+                worker.finish("STOPPED", true);
+                return StopTaskResponse.newBuilder().setSnapshot(worker.snapshot(i.getArgument(0))).build();
+            }).when(sandbox).stopTask(any(), any());
+            var service = new TestTaskService(childExecutions, null, null, null, mock(TaskWakeupPublisher.class));
+            long start = System.nanoTime();
+            service.stop(SESSION, exercise, task.id(), "stop-probe-key", CONTROL);
+            long accepted = System.nanoTime();
+            assertThat(dockerFixtureCommand("inspect", "-f", "{{.State.Running}}", id)).isEqualTo("true");
+            var pending = childExecutions.pendingStops(); assertThat(pending).hasSize(1);
+            long drive = System.nanoTime(); testCoordinator.tryStop(pending.getFirst()); long done = System.nanoTime();
+            assertThat(removed[0]).isTrue(); assertThat(childExecutions.find(task.id()).quiescent()).isTrue();
+            System.out.printf("stop_fixture accept_us=%d drive_to_removed_and_confirmed_us=%d total_us=%d%n",
+                (accepted-start)/1000, (done-drive)/1000, (done-start)/1000);
+        } finally { if (!removed[0]) dockerFixtureCommand("rm", "-f", id); }
+    }
+
+    private static String dockerFixtureCommand(String... args) throws Exception {
+        var command = new ArrayList<>(List.of("docker")); command.addAll(List.of(args));
+        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        if (!process.waitFor(30, TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IllegalStateException("Docker fixture timed out"); }
+        var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        assertThat(process.exitValue()).as("Docker fixture: %s", args[0]).isZero(); return output;
+    }
+
     private void retainedSummaryHistory() throws Exception { retainedSummaryHistory(6); }
 
     private void retainedSummaryHistory(int size) throws Exception {
