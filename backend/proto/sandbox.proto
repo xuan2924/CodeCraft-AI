@@ -1,0 +1,233 @@
+syntax = "proto3";
+
+package codecraft.sandbox.v1;
+
+option java_package = "ai.codecraft.sandbox.v1";
+option java_multiple_files = true;
+option go_package = "codecraft.local/sandbox/internal/gen;sandboxv1";
+
+// Trusted Java control plane -> Go execution plane contract.
+service SandboxService {
+  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (WorkspaceSnapshot);
+  rpc DeleteWorkspace(WorkspaceRef) returns (Empty);
+  rpc GetWorkspace(WorkspaceRef) returns (WorkspaceSnapshot);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc GrepWorkspace(GrepRequest) returns (GrepResponse);
+  rpc ApplyBatch(ApplyBatchRequest) returns (ApplyBatchResponse);
+  rpc History(HistoryRequest) returns (HistoryResponse);
+  rpc RestoreRevision(RestoreRequest) returns (ApplyBatchResponse);
+  rpc RunTest(RunTestRequest) returns (stream ExecutionEvent);
+  rpc RunCommand(RunCommandRequest) returns (stream ExecutionEvent);
+  rpc StopExecution(StopExecutionRequest) returns (Empty);
+  rpc AttachTerminal(stream TerminalClientFrame) returns (stream TerminalServerFrame);
+}
+
+message Empty {}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string node_id = 1;
+  bool ready = 2;
+  uint32 active_containers = 3;
+  uint32 max_containers = 4;
+  repeated string loaded_problems = 5;
+}
+
+message WorkspaceRef {
+  string exercise_id = 1;
+}
+
+message CreateWorkspaceRequest {
+  string exercise_id = 1;
+  string problem_id = 2;
+}
+
+message WorkspaceSnapshot {
+  string exercise_id = 1;
+  uint64 revision = 2;
+  uint64 fence_epoch = 3;
+  repeated string paths = 4;
+  map<string, string> content_sha256 = 5;
+}
+
+message ReadFileRequest {
+  string exercise_id = 1;
+  string path = 2;
+}
+
+message ReadFileResponse {
+  string exercise_id = 1;
+  uint64 revision = 2;
+  string path = 3;
+  string content = 4;
+  string content_sha256 = 5;
+}
+
+message GrepRequest {
+  string exercise_id = 1;
+  string pattern = 2;
+  string path_prefix = 3;
+  bool is_regex = 4;
+  uint32 context_lines = 5;
+  uint32 limit = 6;
+}
+
+message GrepResponse {
+  string exercise_id = 1;
+  uint64 revision = 2;
+  repeated string lines = 3;
+  bool truncated = 4;
+}
+
+message FileChange {
+  string path = 1;
+  string kind = 2; // CREATE, UPDATE, DELETE
+  string content = 3;
+}
+
+message ApplyBatchRequest {
+  string exercise_id = 1;
+  uint64 expected_revision = 2;
+  uint64 fence_epoch = 3;
+  string commit_message = 4;
+  repeated FileChange changes = 5;
+}
+
+message ApplyBatchResponse {
+  string exercise_id = 1;
+  uint64 revision = 2;
+  bool changed = 3;
+  repeated string paths = 4;
+  map<string, string> content_sha256 = 5;
+}
+
+message HistoryRequest {
+  string exercise_id = 1;
+  uint32 limit = 2;
+  string commit_hash = 3; // optional: when set, returns diff for this commit
+}
+
+message HistoryEntry {
+  string commit_hash = 1;
+  uint64 revision = 2;
+  string message = 3;
+  int64 timestamp_unix_millis = 4;
+}
+
+message HistoryResponse {
+  string exercise_id = 1;
+  uint64 current_revision = 2;
+  repeated HistoryEntry entries = 3;
+  string diff = 4;
+}
+
+message RestoreRequest {
+  string exercise_id = 1;
+  uint64 expected_revision = 2;
+  uint64 fence_epoch = 3;
+  string commit_hash = 4;
+  string mode = 5; // ROLLBACK or UNDO
+}
+
+message RunTestRequest {
+  string exercise_id = 1;
+  string execution_id = 2;
+  string problem_id = 3;
+  string target = 4; // BASE or CHALLENGE
+  uint64 expected_revision = 5;
+  uint64 fence_epoch = 6;
+}
+
+message RunCommandRequest {
+  string exercise_id = 1;
+  string execution_id = 2;
+  string problem_id = 3;
+  string command = 4;
+  string directory = 5;
+  uint64 fence_epoch = 6;
+  string llm_proxy_token = 7;
+}
+
+message StopExecutionRequest {
+  string exercise_id = 1;
+  string execution_id = 2;
+}
+
+message CompileError {
+  string file = 1;
+  int32 line = 2;
+  int32 column = 3;
+  string message = 4;
+}
+
+message TestCaseResult {
+  string name = 1;
+  string status = 2; // PASSED, FAILED, ERROR, SKIPPED
+  string message = 3;
+  int64 duration_ms = 4;
+}
+
+message TestSummary {
+  string state = 1; // PASSED, FAILED, COMPILE_ERROR, TIMEOUT, CANCELLED, ERROR
+  int32 passed = 2;
+  int32 failed = 3;
+  int32 errors = 4;
+  int32 skipped = 5;
+  int64 compile_ms = 6;
+  int64 test_ms = 7;
+  repeated CompileError compile_errors = 8;
+  repeated TestCaseResult cases = 9;
+  uint64 revision = 10;
+}
+
+message CommandSummary {
+  string state = 1; // EXITED, TIMEOUT, CANCELLED, ERROR
+  int32 exit_code = 2;
+  uint64 result_revision = 3;
+  repeated string changed_paths = 4;
+}
+
+message ExecutionEvent {
+  string execution_id = 1;
+  string type = 2; // OUTPUT, TEST_DONE, COMMAND_DONE, ERROR
+  string channel = 3; // stdout, stderr
+  bytes data = 4;
+  TestSummary test_summary = 5;
+  CommandSummary command_summary = 6;
+  string error_message = 7;
+}
+
+message TerminalOpen {
+  string exercise_id = 1;
+  string problem_id = 2;
+  uint64 fence_epoch = 3;
+  uint32 cols = 4;
+  uint32 rows = 5;
+  string llm_proxy_token = 6;
+}
+
+message TerminalSize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message TerminalClientFrame {
+  oneof frame {
+    TerminalOpen open = 1;
+    bytes stdin = 2;
+    TerminalSize resize = 3;
+    bool sync = 4;
+  }
+}
+
+message TerminalServerFrame {
+  oneof frame {
+    bool opened = 1;
+    bytes output = 2;
+    uint64 revision = 3;
+    string error = 4;
+    int32 exit_code = 5;
+  }
+}
