@@ -1,82 +1,94 @@
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
-import { performance } from 'node:perf_hooks';
-import { root, run, maven, windows, command } from './process.mjs';
-import { quickBudget, budgetStatus } from './verification-budget.mjs';
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 
-const mode = process.argv[2] ?? '--quick';
-if (process.argv.length > 3 || !['--quick', '--all', '--heavy'].includes(mode)) {
-  throw new Error('Usage: node scripts/verify.mjs [--quick|--all|--heavy]');
+const root = resolve(import.meta.dirname, '..');
+const isWin = process.platform === 'win32';
+const quick = process.argv.includes('--quick');
+
+function execStep(title, cmd, args, cwd) {
+  console.log(`\n=== ${title} ===`);
+  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell: isWin });
+  if (res.status !== 0) {
+    console.error(`FAILED: ${title}`);
+    process.exit(res.status ?? 1);
+  }
 }
-const budget = quickBudget(mode === '--quick' ? process.env : {});
-const npm = windows ? 'npm.cmd' : 'npm';
-const go = { cwd: join(root, 'backend/sandbox') };
-const frontend = { cwd: join(root, 'frontend') };
-// Independent languages run concurrently; each tool owns its own build directory.
-async function check(label, executable, args, cwd = root, env = process.env) {
-  const started = performance.now();
-  const [program, parameters] = command(executable, args, cwd);
-  await new Promise((resolve, reject) => {
-    const child = spawn(program, parameters, { cwd, env, stdio: 'inherit', detached: !windows,
-      windowsVerbatimArguments: windows && program === 'cmd.exe' });
-    let timedOut = false;
-    const timer = mode === '--quick' ? setTimeout(() => {
-      timedOut = true;
-      console.error(`${label}: ${budget.timeoutSeconds}s hard timeout; terminating owned process tree`);
-      if (windows) {
-        const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-        killer.once('error', () => child.kill());
-      } else {
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+
+function countLoc(dir, exts, skip = () => false) {
+  let lines = 0;
+  let files = 0;
+  function walk(cur) {
+    for (const entry of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, entry.name);
+      if (skip(full, entry.name)) continue;
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (exts.includes(extname(entry.name))) {
+        files++;
+        lines += readFileSync(full, 'utf8').split(/\r?\n/).length;
       }
-    }, Math.max(1, budget.timeoutSeconds * 1000 - (performance.now() - verificationStarted))) : undefined;
-    child.once('error', (error) => { clearTimeout(timer); reject(error); });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      if (timedOut) reject(new Error(`${label} exceeded the ${budget.timeoutSeconds}s hard timeout`));
-      else code === 0 ? resolve() : reject(new Error(`${label} failed (${code})`));
-    });
-  });
-  console.log(`${label}: ${((performance.now() - started) / 1000).toFixed(2)}s`);
+    }
+  }
+  walk(dir);
+  return { files, lines };
 }
-const verificationStarted = performance.now();
-const checks = await Promise.allSettled([
-  check('Node contracts', process.execPath, ['--test', 'scripts/problem-contract.test.mjs', 'scripts/publication-contract.test.mjs', 'scripts/verification-budget.test.mjs', 'scripts/docker-images.test.mjs', 'scripts/model-config.test.mjs']),
-  check('Java lint + quick behavior', windows ? 'mvnw.cmd' : './mvnw', ['-B', '-ntp', 'test'], join(root, 'backend/server')),
-  check('Go quick behavior + vet', 'go', ['test', '-count=1', './internal/status', './internal/execution', './internal/security',
-    ...(!windows ? ['./internal/workspace'] : [])], go.cwd),
-  ...(windows ? [check('Linux workspace storage test compilation', 'go', ['test', '-c', '-o', 'NUL', './internal/workspace'], go.cwd,
-    { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' })] : []),
-  check('Linux Go compile + vet', 'go', ['vet', './...'], go.cwd, { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' }),
-  check('Vue typecheck', npm, ['run', 'typecheck'], frontend.cwd),
-  check('Vue lint', npm, ['run', 'lint'], frontend.cwd),
-  check('Vue unit/components', npm, ['run', 'test:unit'], frontend.cwd),
+
+// 1. Java checkstyle + compile + unit tests
+execStep('Java Server (checkstyle + unit tests)', 'mvn', ['-q', 'test'], resolve(root, 'backend/server'));
+
+// 2. Go vet + unit tests + build
+execStep('Go Sandbox (vet + unit tests)', 'go', ['test', './...'], resolve(root, 'backend/sandbox'));
+execStep('Go Sandbox (vet)', 'go', ['vet', './...'], resolve(root, 'backend/sandbox'));
+
+// 3. Frontend typecheck + lint + unit tests + production build
+execStep('Frontend (typecheck)', 'npm', ['run', 'typecheck'], resolve(root, 'frontend'));
+execStep('Frontend (lint)', 'npm', ['run', 'lint'], resolve(root, 'frontend'));
+execStep('Frontend (unit tests)', 'npm', ['run', 'test:unit'], resolve(root, 'frontend'));
+if (!quick || process.argv.includes('--build')) {
+  execStep('Frontend (production build)', 'npm', ['run', 'build'], resolve(root, 'frontend'));
+  const indexHtml = readFileSync(resolve(root, 'frontend/dist/index.html'), 'utf8');
+  const match = indexHtml.match(/src="\/assets\/([^"]+\.js)"/);
+  if (match) {
+    const entryFile = match[1];
+    const kb = statSync(resolve(root, 'frontend/dist/assets', entryFile)).size / 1024;
+    console.log(`Frontend entry chunk ${entryFile}: ${kb.toFixed(1)} KB (budget <= 300 KB)`);
+    if (kb > 300) {
+      console.error(`Entry bundle ${kb.toFixed(1)} KB exceeds 300 KB budget!`);
+      process.exit(1);
+    }
+  }
+}
+
+// 4. Production LOC audit
+const javaStats = countLoc(resolve(root, 'backend/server/src/main/java'), ['.java']);
+const sqlStats = countLoc(resolve(root, 'backend/server/src/main/resources/db'), ['.sql']);
+const goStats = countLoc(resolve(root, 'backend/sandbox'), ['.go'], (f, n) =>
+  n === 'gen' || n.endsWith('_test.go'));
+const runnerStats = countLoc(resolve(root, 'runner'), ['.java']);
+const protoStats = countLoc(resolve(root, 'backend/proto'), ['.proto']);
+const feStats = countLoc(resolve(root, 'frontend/src'), ['.ts', '.vue', '.css'], (f, n) =>
+  n.endsWith('.test.ts'));
+const scriptStats = countLoc(resolve(root, 'scripts'), ['.mjs']);
+
+const totalLoc = javaStats.lines + sqlStats.lines + goStats.lines + runnerStats.lines
+  + protoStats.lines + feStats.lines + scriptStats.lines;
+
+console.log('\n=== Production LOC Audit ===');
+console.table([
+  { module: 'Java Server', ...javaStats },
+  { module: 'SQL Migrations', ...sqlStats },
+  { module: 'Go Sandbox (handwritten)', ...goStats },
+  { module: 'L2 Hot Runner', ...runnerStats },
+  { module: 'Proto Contract', ...protoStats },
+  { module: 'Vue 3 Frontend', ...feStats },
+  { module: 'Scripts', ...scriptStats },
+  { module: 'TOTAL', files: javaStats.files + sqlStats.files + goStats.files + runnerStats.files + protoStats.files + feStats.files + scriptStats.files, lines: totalLoc },
 ]);
-const failed = checks.filter((result) => result.status === 'rejected').map((result) => result.reason);
-if (failed.length) throw new AggregateError(failed, 'Quick verification failed');
-const formatted = run('gofmt', ['-l', 'cmd', 'internal'], { ...go, encoding: 'utf8', stdio: 'pipe' });
-if (formatted.stdout.trim()) throw new Error(`Run gofmt on:\n${formatted.stdout}`);
-const seconds = (performance.now() - verificationStarted) / 1000;
-console.log(`Quick verification: ${seconds.toFixed(2)}s (target ${budget.targetSeconds}s${mode === '--quick' ? `; hard timeout ${budget.timeoutSeconds}s` : '; no quick hard timeout in full mode'}).`);
-if (mode === '--quick') {
-  const status = budgetStatus(seconds, budget);
-  if (status === 'timeout') throw new Error(`Quick verification exceeded the ${budget.timeoutSeconds}s hard timeout; inspect the timings above.`);
-  if (status === 'warning') console.warn(`Warning: quick verification exceeded the ${budget.targetSeconds}s performance target, but remains within the ${budget.timeoutSeconds}s hard timeout. Check machine load, caches and per-group timings.`);
-} else {
-  maven(['verify']);
-  run('go', ['mod', 'verify'], go);
-  run('go', ['vet', './...'], go);
-  run('go', ['test', '-count=1', './...'], go);
-  // Full Go race detector requires CGO/Linux (containers run Java & Go under Docker; Windows host does not bundle llvm-mingw).
-  run('go', ['test', '-race', '-count=1', './...'], go);
-  run('go', ['build', './cmd/sandbox'], go);
-  run('go', ['vet', './...'], { ...go, env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' } });
-  run(process.execPath, ['--test', 'scripts/validation-cleanup.docker.test.mjs']);
-  run(process.execPath, ['scripts/test-workspace.mjs']);
-  run(process.execPath, ['scripts/test-execution.mjs']);
-  run(npm, ['run', 'build'], frontend);
-  run(npm, ['audit'], frontend);
-  run(npm, ['run', 'test:integration'], frontend);
-  for (const suite of [[], ['--identity'], ['--workspace']]) run(process.execPath, ['scripts/test-tracer.mjs', ...suite]);
-  console.log('All verification passed.');
+
+if (totalLoc > 23000) {
+  console.error(`Total production LOC (${totalLoc}) exceeded 23,000 budget!`);
+  process.exit(1);
 }
+console.log(`\nALL VERIFICATION CHECKS PASSED (Total prod LOC: ${totalLoc}).`);

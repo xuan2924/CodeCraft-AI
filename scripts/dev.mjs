@@ -1,35 +1,61 @@
-import { join } from 'node:path';
-import { root, run, maven, windows } from './process.mjs';
-import { loadConfig, serviceEnv } from './local-config.mjs';
-import { buildSandboxImage } from './build-sandbox.mjs';
-import { buildJavaImage, javaComposeEnv } from './build-java.mjs';
-import { prepareContainerInputs } from './container-inputs.mjs';
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-const service = process.argv[2];
-if (!['postgres', 'java', 'sandbox', 'web'].includes(service)) {
-  throw new Error('Usage: node scripts/dev.mjs postgres|java|sandbox|web');
+const root = resolve(import.meta.dirname, '..');
+const env = { ...process.env };
+const envPath = resolve(root, '.env');
+if (existsSync(envPath)) {
+  for (const line of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq > 0 && !(trimmed.slice(0, eq) in env)) {
+      env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+    }
+  }
 }
-const values = await loadConfig();
-const env = serviceEnv(values, service);
-switch (service) {
-  case 'postgres':
-    run('docker', ['compose', 'up', '-d', '--wait', 'postgres'], { env });
-    break;
-  case 'java':
-    maven(['-DskipTests', 'package']);
-    run('docker', ['compose', 'up', '--no-deps', 'java'], {
-      env: { ...serviceEnv(values, 'postgres'), ...javaComposeEnv(values),
-        ...await prepareContainerInputs(values.PROBLEM_PUBLICATION_FILE), JAVA_IMAGE: await buildJavaImage() },
-    });
-    break;
-  case 'sandbox':
-    run('docker', ['compose', 'up', '--no-deps', 'sandbox'], {
-      env: { ...serviceEnv(values, 'postgres'), SANDBOX_PORT: values.SANDBOX_PORT,
-        SANDBOX_RPC_KEY: values.SANDBOX_RPC_KEY ?? '',
-        ...await prepareContainerInputs(values.PROBLEM_PUBLICATION_FILE), SANDBOX_IMAGE: await buildSandboxImage() },
-    });
-    break;
-  case 'web':
-    run(windows ? 'npm.cmd' : 'npm', ['run', 'dev'], { cwd: join(root, 'frontend'), env });
-    break;
-}
+
+const isWin = process.platform === 'win32';
+const run = (cmd, args, cwd, label) => {
+  const child = spawn(cmd, args, { cwd, env, stdio: 'inherit', shell: isWin });
+  child.on('exit', (code) => {
+    if (code && code !== 0) {
+      console.error(`[${label}] exited with code ${code}`);
+    }
+  });
+  return child;
+};
+
+console.log('[dev] Starting PostgreSQL + Redis via docker compose...');
+const compose = spawn('docker', ['compose', 'up', '-d', 'postgres', 'redis'], {
+  cwd: root,
+  env,
+  stdio: 'inherit',
+  shell: isWin,
+});
+
+compose.on('exit', (code) => {
+  if (code !== 0) {
+    console.warn('[dev] docker compose up failed (is Docker running?). Continuing with local services...');
+  }
+  const procs = [
+    run('go', ['run', './cmd/sandbox'], resolve(root, 'backend/sandbox'), 'sandbox'),
+    run('mvn', ['spring-boot:run', '-q'], resolve(root, 'backend/server'), 'java'),
+    run('npm', ['run', 'dev'], resolve(root, 'frontend'), 'web'),
+  ];
+  const shutdown = () => {
+    console.log('\n[dev] Stopping child processes...');
+    for (const p of procs) {
+      try {
+        p.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+});
