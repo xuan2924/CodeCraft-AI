@@ -1,0 +1,259 @@
+package ai.codecraft.redis;
+
+import ai.codecraft.common.BusinessException;
+import ai.codecraft.common.ErrorCode;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.stereotype.Service;
+
+/**
+ * Single always-on Redis hot-state layer:
+ * 1. Session hash (24h sliding TTL, zero PG FOR UPDATE locks)
+ * 2. Multi-tab exclusive control via atomic Lua CAS (generation + control_token)
+ * 3. O(1) single-key Token Bucket Lua rate limiter
+ * 4. Virtual-thread Copilot task lease heartbeat (15s TTL)
+ * 5. Cross-instance Pub/Sub (SSE events + STOP/STEER control) & Redis Streams (async report queue)
+ */
+@Service
+public class RedisStateService {
+    public static final String SSE_CHANNEL_PREFIX = "cc:sse:";
+    public static final String CMD_CHANNEL_PREFIX = "cc:cmd:";
+    public static final String REPORT_STREAM = "cc:stream:reports";
+    public static final String REPORT_GROUP = "evaluators";
+    private static final Duration SESSION_TTL = Duration.ofHours(24);
+    private static final Duration CONTROL_TTL = Duration.ofHours(12);
+    private static final Duration LEASE_TTL = Duration.ofSeconds(15);
+
+    private static final DefaultRedisScript<List> ACQUIRE_CONTROL_SCRIPT = new DefaultRedisScript<>("""
+        local curToken = redis.call('HGET', KEYS[1], 'token')
+        local curGen = tonumber(redis.call('HGET', KEYS[1], 'generation') or '0')
+        if (not curToken) or curToken == '' or curToken == ARGV[1] then
+            if curGen == 0 then curGen = 1 end
+            local tok = (curToken and curToken ~= '') and curToken or ARGV[2]
+            redis.call('HSET', KEYS[1], 'token', tok, 'generation', tostring(curGen), 'userId', ARGV[3])
+            redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+            return {'ACQUIRED', tok, tostring(curGen)}
+        end
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+        return {'HELD', '', tostring(curGen)}
+        """, List.class);
+
+    private static final DefaultRedisScript<List> TAKEOVER_CONTROL_SCRIPT = new DefaultRedisScript<>("""
+        local curGen = tonumber(redis.call('HGET', KEYS[1], 'generation') or '0') + 1
+        redis.call('HSET', KEYS[1], 'token', ARGV[1], 'generation', tostring(curGen), 'userId', ARGV[2])
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+        return {ARGV[1], tostring(curGen)}
+        """, List.class);
+
+    private static final DefaultRedisScript<Long> TOKEN_BUCKET_SCRIPT = new DefaultRedisScript<>("""
+        local cap = tonumber(ARGV[1])
+        local rate = tonumber(ARGV[2])
+        local nowMs = tonumber(ARGV[3])
+        local cost = tonumber(ARGV[4])
+        local ttlSec = tonumber(ARGV[5])
+        local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+        local tokens = tonumber(data[1])
+        local ts = tonumber(data[2])
+        if not tokens then
+            tokens = cap
+            ts = nowMs
+        else
+            local elapsed = math.max(0, nowMs - ts) / 1000.0
+            tokens = math.min(cap, tokens + elapsed * rate)
+            ts = nowMs
+        end
+        if tokens < cost then
+            redis.call('HMSET', KEYS[1], 'tokens', tostring(tokens), 'ts', tostring(ts))
+            redis.call('EXPIRE', KEYS[1], ttlSec)
+            return 0
+        end
+        tokens = tokens - cost
+        redis.call('HMSET', KEYS[1], 'tokens', tostring(tokens), 'ts', tostring(ts))
+        redis.call('EXPIRE', KEYS[1], ttlSec)
+        return 1
+        """, Long.class);
+
+    private final StringRedisTemplate redis;
+
+    public RedisStateService(StringRedisTemplate redis) {
+        this.redis = redis;
+    }
+
+    public record ControlLease(String status, String token, long generation) {}
+
+    // --- Sessions ---
+
+    public void saveSession(String tokenHash, String userId, String username, String role) {
+        String key = "cc:sess:" + tokenHash;
+        redis.opsForHash().putAll(key, Map.of("userId", userId, "username", username, "role", role));
+        redis.expire(key, SESSION_TTL);
+    }
+
+    public Optional<Map<Object, Object>> getSession(String tokenHash) {
+        String key = "cc:sess:" + tokenHash;
+        Map<Object, Object> entries = redis.opsForHash().entries(key);
+        if (entries.isEmpty()) {
+            return Optional.empty();
+        }
+        redis.expire(key, SESSION_TTL);
+        return Optional.of(entries);
+    }
+
+    public void deleteSession(String tokenHash) {
+        redis.delete("cc:sess:" + tokenHash);
+    }
+
+    // --- Multi-Tab Exclusive Control (Atomic Lua CAS) ---
+
+    public ControlLease acquireControl(UUID exerciseId, UUID userId, String clientToken) {
+        String key = "cc:ctrl:" + exerciseId;
+        String candidate = UUID.randomUUID().toString().replace("-", "");
+        List<?> res = redis.execute(ACQUIRE_CONTROL_SCRIPT, List.of(key),
+            clientToken == null ? "" : clientToken,
+            candidate,
+            userId.toString(),
+            String.valueOf(CONTROL_TTL.toSeconds()));
+        if (res == null || res.size() < 3) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Redis control acquire failed");
+        }
+        return new ControlLease(String.valueOf(res.get(0)), String.valueOf(res.get(1)), Long.parseLong(String.valueOf(res.get(2))));
+    }
+
+    public ControlLease takeoverControl(UUID exerciseId, UUID userId) {
+        String key = "cc:ctrl:" + exerciseId;
+        String nextToken = UUID.randomUUID().toString().replace("-", "");
+        List<?> res = redis.execute(TAKEOVER_CONTROL_SCRIPT, List.of(key),
+            nextToken,
+            userId.toString(),
+            String.valueOf(CONTROL_TTL.toSeconds()));
+        if (res == null || res.size() < 2) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Redis control takeover failed");
+        }
+        return new ControlLease("ACQUIRED", String.valueOf(res.get(0)), Long.parseLong(String.valueOf(res.get(1))));
+    }
+
+    /** Verifies X-Control-Token in O(1) and returns current generation (used as Go fenceEpoch). */
+    public long verifyControl(UUID exerciseId, UUID userId, String token) {
+        if (token == null || token.isBlank()) {
+            throw new BusinessException(ErrorCode.STALE_CONTROL, "Missing X-Control-Token header");
+        }
+        String key = "cc:ctrl:" + exerciseId;
+        List<Object> vals = redis.opsForHash().multiGet(key, List.of("token", "generation", "userId"));
+        if (vals.size() < 3 || vals.get(0) == null || !token.equals(String.valueOf(vals.get(0)))
+            || !userId.toString().equals(String.valueOf(vals.get(2)))) {
+            throw new BusinessException(ErrorCode.STALE_CONTROL, "Exercise control is held by another tab; click Take Over");
+        }
+        redis.expire(key, CONTROL_TTL);
+        return Long.parseLong(String.valueOf(vals.get(1)));
+    }
+
+    public long currentGeneration(UUID exerciseId) {
+        Object gen = redis.opsForHash().get("cc:ctrl:" + exerciseId, "generation");
+        return gen == null ? 0L : Long.parseLong(String.valueOf(gen));
+    }
+
+    public void releaseControl(UUID exerciseId) {
+        redis.delete("cc:ctrl:" + exerciseId);
+    }
+
+    // --- O(1) Token Bucket Rate Limiter ---
+
+    public void checkRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
+        String key = "cc:rl:" + scope + ":" + subject;
+        long ttlSec = Math.max(60L, (long) Math.ceil(capacity / Math.max(0.01, refillPerSecond)) * 2);
+        Long allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
+            String.valueOf(capacity),
+            String.valueOf(refillPerSecond),
+            String.valueOf(System.currentTimeMillis()),
+            "1",
+            String.valueOf(ttlSec));
+        if (allowed == null || allowed == 0L) {
+            throw new BusinessException(ErrorCode.RATE_LIMITED, "Rate limit exceeded for " + scope);
+        }
+    }
+
+    // --- Copilot Task Lease Heartbeat ---
+
+    public void renewTaskLease(UUID taskId, String instanceId) {
+        redis.opsForValue().set("cc:lease:task:" + taskId, instanceId, LEASE_TTL);
+    }
+
+    public boolean isTaskLeaseAlive(UUID taskId) {
+        return Boolean.TRUE.equals(redis.hasKey("cc:lease:task:" + taskId));
+    }
+
+    public void releaseTaskLease(UUID taskId) {
+        redis.delete("cc:lease:task:" + taskId);
+    }
+
+    // --- Pub/Sub (SSE Events + Cross-Instance Control Commands) ---
+
+    public void publishSse(UUID exerciseId, String payloadJson) {
+        redis.convertAndSend(SSE_CHANNEL_PREFIX + exerciseId, payloadJson);
+    }
+
+    public void publishCommand(UUID exerciseId, String commandJson) {
+        redis.convertAndSend(CMD_CHANNEL_PREFIX + exerciseId, commandJson);
+    }
+
+    // --- Redis Streams (Reliable Slow-Task Queue for Evaluation Reports) ---
+
+    public void ensureReportStreamGroup() {
+        try {
+            redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.latest(), REPORT_GROUP);
+        } catch (Exception ignored) {
+            // Group already exists or stream created lazily
+            if (!Boolean.TRUE.equals(redis.hasKey(REPORT_STREAM))) {
+                var id = redis.opsForStream().add(MapRecord.create(REPORT_STREAM, Map.of("init", "1")));
+                try {
+                    redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.latest(), REPORT_GROUP);
+                } catch (Exception ignored2) {
+                    // ignore
+                }
+                if (id != null) {
+                    redis.opsForStream().delete(REPORT_STREAM, id);
+                }
+            }
+        }
+    }
+
+    public void enqueueReport(UUID exerciseId, UUID userId) {
+        redis.opsForStream().add(MapRecord.create(REPORT_STREAM, Map.of(
+            "exerciseId", exerciseId.toString(),
+            "userId", userId.toString()
+        )));
+    }
+
+    public List<MapRecord<String, Object, Object>> readReportBatch(String consumerName, Duration block) {
+        @SuppressWarnings("unchecked")
+        List<MapRecord<String, Object, Object>> records = redis.opsForStream().read(
+            Consumer.from(REPORT_GROUP, consumerName),
+            StreamReadOptions.empty().count(4).block(block),
+            StreamOffset.create(REPORT_STREAM, ReadOffset.lastConsumed())
+        );
+        return records == null ? List.of() : records;
+    }
+
+    public void ackReport(String recordId) {
+        redis.opsForStream().acknowledge(REPORT_STREAM, REPORT_GROUP, recordId);
+    }
+
+    public boolean ping() {
+        try {
+            return Boolean.TRUE.equals(redis.execute((org.springframework.data.redis.core.RedisCallback<Boolean>) conn ->
+                "PONG".equalsIgnoreCase(conn.ping())));
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+}

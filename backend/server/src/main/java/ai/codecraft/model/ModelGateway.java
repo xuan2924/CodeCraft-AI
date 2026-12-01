@@ -1,0 +1,380 @@
+package ai.codecraft.model;
+
+import ai.codecraft.common.AppProperties;
+import ai.codecraft.common.BusinessException;
+import ai.codecraft.common.ErrorCode;
+import ai.codecraft.model.ModelDtos.ChatResult;
+import ai.codecraft.model.ModelDtos.ModelTarget;
+import ai.codecraft.model.ModelDtos.StreamCallbacks;
+import ai.codecraft.model.ModelDtos.TestConnectionResult;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.http.client.HttpClientBuilder;
+import dev.langchain4j.http.client.jdk.JdkHttpClient;
+import dev.langchain4j.model.anthropic.AnthropicStreamingChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.PartialThinking;
+import dev.langchain4j.model.chat.response.PartialToolCall;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.openai.OpenAiResponsesStreamingChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
+import dev.langchain4j.model.output.FinishReason;
+import dev.langchain4j.model.output.TokenUsage;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.helpers.NOPLogger;
+import org.springframework.stereotype.Service;
+
+/**
+ * Multi-protocol streaming LLM gateway backed by ONE shared HTTP/2 HttpClient pool.
+ * Eliminates per-call TLS handshakes, disables blind POST retries on timeout, and records token usage.
+ */
+@Service
+public class ModelGateway {
+    private static final Logger LOG = LoggerFactory.getLogger(ModelGateway.class);
+
+    private final HttpClient sharedHttpClient;
+    private final SsrfGuard ssrfGuard;
+    private final ModelConfigService configService;
+    private final Duration connectTimeout;
+    private final Duration readTimeout;
+    private final Semaphore concurrencyGate;
+
+    public ModelGateway(HttpClient sharedHttpClient, SsrfGuard ssrfGuard,
+                        ModelConfigService configService, AppProperties properties) {
+        this.sharedHttpClient = sharedHttpClient;
+        this.ssrfGuard = ssrfGuard;
+        this.configService = configService;
+        var llm = properties.llm();
+        this.connectTimeout = llm != null && llm.connectTimeout() != null ? llm.connectTimeout() : Duration.ofSeconds(15);
+        this.readTimeout = llm != null && llm.readTimeout() != null ? llm.readTimeout() : Duration.ofSeconds(120);
+        int maxConc = llm != null && llm.maxConcurrent() > 0 ? llm.maxConcurrent() : 16;
+        this.concurrencyGate = new Semaphore(maxConc);
+    }
+
+    public ChatResult streamChat(
+        UUID userId,
+        UUID exerciseId,
+        String source,
+        ModelTarget target,
+        List<ChatMessage> messages,
+        List<ToolSpecification> tools,
+        Integer maxOutputOverride,
+        StreamCallbacks callbacks
+    ) {
+        StreamCallbacks cb = callbacks == null ? StreamCallbacks.noop() : callbacks;
+        int maxOut = maxOutputOverride != null ? Math.min(maxOutputOverride, target.maxOutputTokens()) : target.maxOutputTokens();
+        StreamingChatModel client = buildClient(target, maxOut);
+
+        ChatRequest.Builder reqBuilder = ChatRequest.builder().messages(messages);
+        if (tools != null && !tools.isEmpty()) {
+            reqBuilder.toolSpecifications(tools);
+        }
+
+        if (!acquirePermit()) {
+            throw new BusinessException(ErrorCode.RATE_LIMITED, "Too many concurrent LLM requests");
+        }
+        long startNanos = System.nanoTime();
+        AtomicLong firstTokenMs = new AtomicLong(-1L);
+        CompletableFuture<ChatResponse> done = new CompletableFuture<>();
+        try {
+            client.chat(reqBuilder.build(), new StreamingChatResponseHandler() {
+                @Override
+                public void onPartialResponse(String partialResponse) {
+                    markFirstToken(startNanos, firstTokenMs);
+                    if (partialResponse != null && !partialResponse.isEmpty()) {
+                        cb.onTextDelta().accept(partialResponse);
+                    }
+                }
+
+                @Override
+                public void onPartialThinking(PartialThinking partialThinking) {
+                    markFirstToken(startNanos, firstTokenMs);
+                    if (partialThinking != null && partialThinking.text() != null && !partialThinking.text().isEmpty()) {
+                        cb.onThinkingDelta().accept(partialThinking.text());
+                    }
+                }
+
+                @Override
+                public void onPartialToolCall(PartialToolCall partialToolCall) {
+                    markFirstToken(startNanos, firstTokenMs);
+                    if (partialToolCall != null && partialToolCall.partialArguments() != null) {
+                        cb.onToolDelta().accept(partialToolCall.partialArguments());
+                    }
+                }
+
+                @Override
+                public void onCompleteResponse(ChatResponse response) {
+                    done.complete(response);
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    done.completeExceptionally(error);
+                }
+            });
+
+            ChatResponse response = done.get(readTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            long ttftMs = firstTokenMs.get() < 0 ? totalMs : firstTokenMs.get();
+
+            if (response.finishReason() == FinishReason.LENGTH) {
+                recordQuietly(userId, exerciseId, source, target, response.tokenUsage(), totalMs, "LENGTH_LIMIT");
+                throw new BusinessException(ErrorCode.MODEL_OUTPUT_LIMIT, "Model output reached max token limit");
+            }
+            TokenUsage u = response.tokenUsage();
+            int inTok = u != null && u.inputTokenCount() != null ? u.inputTokenCount() : 0;
+            int outTok = u != null && u.outputTokenCount() != null ? u.outputTokenCount() : 0;
+            int cachedTok = extractCachedTokens(u);
+            recordQuietly(userId, exerciseId, source, target, u, totalMs, "OK");
+            return new ChatResult(response.aiMessage(), inTok, cachedTok, outTok, ttftMs, totalMs);
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            recordQuietly(userId, exerciseId, source, target, null, totalMs, "CANCELLED");
+            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "LLM call cancelled");
+        } catch (Exception ex) {
+            long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            recordQuietly(userId, exerciseId, source, target, null, totalMs, "ERROR");
+            String msg = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
+            LOG.warn("LLM call failed for model {}: {}", target.modelId(), msg);
+            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Model call failed: " + (msg == null ? "timeout/error" : msg));
+        } finally {
+            concurrencyGate.release();
+        }
+    }
+
+    /** Optional synchronous 1-shot connectivity probe (never blocks exercise creation). */
+    public TestConnectionResult testConnection(UUID userId, ModelTarget target) {
+        long start = System.nanoTime();
+        try {
+            ChatResult res = streamChat(userId, null, "TEST", target,
+                List.of(UserMessage.from("Reply with the single word OK.")),
+                List.of(), Math.min(64, target.maxOutputTokens()), StreamCallbacks.noop());
+            String text = res.aiMessage() != null && res.aiMessage().text() != null ? res.aiMessage().text().trim() : "";
+            return new TestConnectionResult(true, res.totalMs(), target.modelId(),
+                text.length() > 120 ? text.substring(0, 120) : text, null);
+        } catch (Exception ex) {
+            long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            return new TestConnectionResult(false, ms, target.modelId(), null, ex.getMessage());
+        }
+    }
+
+    private StreamingChatModel buildClient(ModelTarget target, int maxOut) {
+        String baseUrl = ssrfGuard.validateBaseUrl(target.baseUrl()).toString();
+        HttpClientBuilder pooled = new PooledJdkHttpClientBuilder(sharedHttpClient, connectTimeout, readTimeout);
+        return switch (target.protocol()) {
+            case ANTHROPIC -> buildAnthropic(target, maxOut, baseUrl, pooled);
+            case OPENAI_RESPONSES -> buildOpenAiResponses(target, maxOut, baseUrl, pooled);
+            case OPENAI_CHAT -> buildOpenAiChat(target, maxOut, baseUrl, pooled);
+        };
+    }
+
+    private StreamingChatModel buildAnthropic(ModelTarget target, int maxOut, String baseUrl, HttpClientBuilder http) {
+        var b = AnthropicStreamingChatModel.builder()
+            .baseUrl(baseUrl)
+            .apiKey(target.apiKey())
+            .modelName(target.modelId())
+            .maxTokens(maxOut)
+            .temperature(target.temperature())
+            .httpClientBuilder(http)
+            .returnThinking(true)
+            .sendThinking(target.thinkingEnabled())
+            .cacheSystemMessages(true)
+            .cacheTools(true)
+            .cacheAutomatically(true)
+            .logRequests(false)
+            .logResponses(false)
+            .logger(NOPLogger.NOP_LOGGER);
+        if (target.thinkingEnabled()) {
+            int budget = target.thinkingBudgetTokens() != null ? target.thinkingBudgetTokens() : 1024;
+            if (budget < 1024 || budget >= maxOut) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid Anthropic thinking budget");
+            }
+            b.thinkingType("enabled").thinkingBudgetTokens(budget);
+        } else {
+            b.thinkingType("disabled");
+        }
+        return b.build();
+    }
+
+    private StreamingChatModel buildOpenAiResponses(ModelTarget target, int maxOut, String baseUrl, HttpClientBuilder http) {
+        if (target.thinkingEnabled() && "DEEPSEEK".equalsIgnoreCase(target.preset())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "DeepSeek does not support thinking on OPENAI_RESPONSES");
+        }
+        String endpoint = URI.create(baseUrl).getRawQuery() == null ? baseUrl.replaceAll("/+$", "") : baseUrl;
+        var b = OpenAiResponsesStreamingChatModel.builder()
+            .baseUrl(endpoint)
+            .apiKey(target.apiKey())
+            .modelName(target.modelId())
+            .maxOutputTokens(maxOut)
+            .temperature(target.temperature())
+            .httpClientBuilder(http)
+            .store(false)
+            .logRequests(false)
+            .logResponses(false);
+        if (target.thinkingEnabled()) {
+            b.reasoningEffort(target.reasoningEffort() == null ? "medium" : target.reasoningEffort())
+                .reasoningSummary("auto")
+                .include(List.of("reasoning.encrypted_content"));
+        } else {
+            b.reasoningEffort("none");
+        }
+        return b.build();
+    }
+
+    private StreamingChatModel buildOpenAiChat(ModelTarget target, int maxOut, String baseUrl, HttpClientBuilder http) {
+        var b = OpenAiStreamingChatModel.builder()
+            .baseUrl(baseUrl)
+            .apiKey(target.apiKey())
+            .modelName(target.modelId())
+            .maxTokens(maxOut)
+            .temperature(target.temperature())
+            .httpClientBuilder(http)
+            .returnThinking(true)
+            .sendThinking(target.thinkingEnabled())
+            .logRequests(false)
+            .logResponses(false)
+            .logger(NOPLogger.NOP_LOGGER);
+        if ("DEEPSEEK".equalsIgnoreCase(target.preset())) {
+            b.customParameters(Map.of("thinking", Map.of("type", target.thinkingEnabled() ? "enabled" : "disabled")));
+        }
+        if (target.thinkingEnabled() && target.reasoningEffort() != null) {
+            b.reasoningEffort(target.reasoningEffort());
+        }
+        return b.build();
+    }
+
+    private boolean acquirePermit() {
+        try {
+            return concurrencyGate.tryAcquire(5, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void markFirstToken(long startNanos, AtomicLong firstTokenMs) {
+        if (firstTokenMs.get() < 0) {
+            firstTokenMs.compareAndSet(-1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+        }
+    }
+
+    private int extractCachedTokens(TokenUsage u) {
+        if (u == null) {
+            return 0;
+        }
+        try {
+            var m = u.getClass().getMethod("inputTokensDetails");
+            Object details = m.invoke(u);
+            if (details != null) {
+                var cm = details.getClass().getMethod("cachedTokens");
+                Object val = cm.invoke(details);
+                if (val instanceof Number n) {
+                    return n.intValue();
+                }
+            }
+        } catch (Exception ignored) {
+            // optional provider detail
+        }
+        return 0;
+    }
+
+    private void recordQuietly(UUID userId, UUID exerciseId, String source, ModelTarget target,
+                               TokenUsage u, long latencyMs, String status) {
+        if (userId == null) {
+            return;
+        }
+        try {
+            int inTok = u != null && u.inputTokenCount() != null ? u.inputTokenCount() : 0;
+            int outTok = u != null && u.outputTokenCount() != null ? u.outputTokenCount() : 0;
+            configService.recordUsage(userId, exerciseId, source, target, inTok, extractCachedTokens(u), outTok, latencyMs, status);
+        } catch (Exception ex) {
+            LOG.debug("Usage log write skipped: {}", ex.getMessage());
+        }
+    }
+
+    /** Wraps the singleton JVM HttpClient so LangChain4j reuses HTTP/2 TCP/TLS connections across calls. */
+    private static final class PooledJdkHttpClientBuilder implements HttpClientBuilder {
+        private final HttpClient delegate;
+        private Duration connectTimeout;
+        private Duration readTimeout;
+
+        PooledJdkHttpClientBuilder(HttpClient delegate, Duration connectTimeout, Duration readTimeout) {
+            this.delegate = delegate;
+            this.connectTimeout = connectTimeout;
+            this.readTimeout = readTimeout;
+        }
+
+        @Override
+        public Duration connectTimeout() {
+            return connectTimeout;
+        }
+
+        @Override
+        public HttpClientBuilder connectTimeout(Duration timeout) {
+            if (timeout != null) {
+                this.connectTimeout = timeout;
+            }
+            return this;
+        }
+
+        @Override
+        public Duration readTimeout() {
+            return readTimeout;
+        }
+
+        @Override
+        public HttpClientBuilder readTimeout(Duration timeout) {
+            if (timeout != null) {
+                this.readTimeout = timeout;
+            }
+            return this;
+        }
+
+        @Override
+        public dev.langchain4j.http.client.HttpClient build() {
+            return JdkHttpClient.builder()
+                .httpClientBuilder(new PrebuiltHttpClientBuilder(delegate))
+                .connectTimeout(connectTimeout)
+                .readTimeout(readTimeout)
+                .build();
+        }
+    }
+
+    /** Adapter that hands back the shared HttpClient instance when JdkHttpClient calls builder.build(). */
+    private static final class PrebuiltHttpClientBuilder implements HttpClient.Builder {
+        private final HttpClient shared;
+
+        PrebuiltHttpClientBuilder(HttpClient shared) {
+            this.shared = shared;
+        }
+
+        @Override public HttpClient.Builder cookieHandler(java.net.CookieHandler c) { return this; }
+        @Override public HttpClient.Builder connectTimeout(Duration d) { return this; }
+        @Override public HttpClient.Builder sslContext(javax.net.ssl.SSLContext s) { return this; }
+        @Override public HttpClient.Builder sslParameters(javax.net.ssl.SSLParameters p) { return this; }
+        @Override public HttpClient.Builder executor(java.util.concurrent.Executor e) { return this; }
+        @Override public HttpClient.Builder followRedirects(HttpClient.Redirect r) { return this; }
+        @Override public HttpClient.Builder version(HttpClient.Version v) { return this; }
+        @Override public HttpClient.Builder priority(int p) { return this; }
+        @Override public HttpClient.Builder proxy(java.net.ProxySelector ps) { return this; }
+        @Override public HttpClient.Builder authenticator(java.net.Authenticator a) { return this; }
+        @Override public HttpClient build() { return shared; }
+    }
+}

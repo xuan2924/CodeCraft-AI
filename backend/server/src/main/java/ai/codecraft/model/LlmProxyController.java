@@ -1,0 +1,253 @@
+package ai.codecraft.model;
+
+import ai.codecraft.common.AppProperties;
+import ai.codecraft.common.BusinessException;
+import ai.codecraft.common.ErrorCode;
+import ai.codecraft.model.ModelDtos.ModelProtocol;
+import ai.codecraft.model.ModelDtos.ModelTarget;
+import ai.codecraft.redis.RedisStateService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Zero-key high-speed Host LLM Proxy for sandbox dev containers.
+ * Containers hold only a short-lived HMAC token; real API keys never enter Docker.
+ * Uses shared HTTP/2 pool, O(1) Redis Token Bucket rate limiting, and zero-copy streaming passthrough.
+ */
+@RestController
+public class LlmProxyController {
+    private static final Logger LOG = LoggerFactory.getLogger(LlmProxyController.class);
+    private static final int MAX_BODY_BYTES = 16 * 1024 * 1024;
+    private static final int USAGE_SNIFF_LIMIT = 64 * 1024;
+    private static final Set<String> PASS_RESPONSE_HEADERS = Set.of(
+        "content-type", "cache-control", "x-request-id", "openai-processing-ms", "anthropic-ratelimit-requests-remaining"
+    );
+
+    private final ProxyTokenService tokenService;
+    private final ModelConfigService configService;
+    private final RedisStateService redis;
+    private final SsrfGuard ssrfGuard;
+    private final HttpClient sharedHttpClient;
+    private final ObjectMapper mapper;
+    private final ExecutorService virtualExecutor;
+    private final Duration readTimeout;
+
+    public LlmProxyController(
+        ProxyTokenService tokenService,
+        ModelConfigService configService,
+        RedisStateService redis,
+        SsrfGuard ssrfGuard,
+        HttpClient sharedHttpClient,
+        ObjectMapper mapper,
+        ExecutorService virtualExecutor,
+        AppProperties properties
+    ) {
+        this.tokenService = tokenService;
+        this.configService = configService;
+        this.redis = redis;
+        this.ssrfGuard = ssrfGuard;
+        this.sharedHttpClient = sharedHttpClient;
+        this.mapper = mapper;
+        this.virtualExecutor = virtualExecutor;
+        this.readTimeout = properties.llm() != null && properties.llm().readTimeout() != null
+            ? properties.llm().readTimeout()
+            : Duration.ofSeconds(120);
+    }
+
+    @RequestMapping("/internal/llm-proxy/**")
+    public void forward(HttpServletRequest req, HttpServletResponse res) throws IOException {
+        String token = extractProxyToken(req);
+        ProxyTokenService.Claims claims = tokenService.verify(token);
+        redis.checkRateLimit("llm-proxy", claims.userId().toString(), 60, 1.0);
+
+        ModelTarget target = configService.resolvePersonal(claims.userId(), claims.modelConfigId());
+        URI baseUri = ssrfGuard.validateBaseUrl(target.baseUrl());
+        URI upstreamUri = buildUpstreamUri(baseUri, req.getRequestURI(), req.getQueryString());
+
+        byte[] body = readBoundedBody(req);
+        HttpRequest.Builder upstreamReq = HttpRequest.newBuilder(upstreamUri)
+            .timeout(readTimeout)
+            .method(req.getMethod(), body.length == 0
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofByteArray(body));
+
+        String contentType = req.getContentType();
+        upstreamReq.header("Content-Type", contentType == null || contentType.isBlank() ? "application/json" : contentType);
+        String accept = req.getHeader("Accept");
+        if (accept != null && !accept.isBlank()) {
+            upstreamReq.header("Accept", accept);
+        }
+        if (target.protocol() == ModelProtocol.ANTHROPIC) {
+            upstreamReq.header("x-api-key", target.apiKey());
+            String ver = req.getHeader("anthropic-version");
+            upstreamReq.header("anthropic-version", ver == null || ver.isBlank() ? "2023-06-01" : ver);
+        } else {
+            upstreamReq.header("Authorization", "Bearer " + target.apiKey());
+        }
+
+        long startNanos = System.nanoTime();
+        int statusCode = 502;
+        ByteArrayOutputStream tailCapture = new ByteArrayOutputStream();
+        try {
+            HttpResponse<InputStream> upstreamRes = sharedHttpClient.send(
+                upstreamReq.build(), HttpResponse.BodyHandlers.ofInputStream());
+            statusCode = upstreamRes.statusCode();
+            res.setStatus(statusCode);
+            upstreamRes.headers().map().forEach((name, values) -> {
+                if (PASS_RESPONSE_HEADERS.contains(name.toLowerCase()) && !values.isEmpty()) {
+                    res.setHeader(name, values.getFirst());
+                }
+            });
+            try (InputStream in = upstreamRes.body(); OutputStream out = res.getOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    out.flush();
+                    appendTail(tailCapture, buf, n);
+                }
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            statusCode = 499;
+            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Proxy request interrupted");
+        } catch (Exception ex) {
+            LOG.warn("LLM proxy upstream failure for {}: {}", target.modelId(), ex.getMessage());
+            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Upstream LLM proxy request failed");
+        } finally {
+            long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            int finalStatus = statusCode;
+            byte[] captured = tailCapture.toByteArray();
+            virtualExecutor.execute(() -> recordProxyUsage(claims, target, captured, latencyMs, finalStatus));
+        }
+    }
+
+    private String extractProxyToken(HttpServletRequest req) {
+        String auth = req.getHeader("Authorization");
+        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return auth.substring(7).trim();
+        }
+        String apiKey = req.getHeader("x-api-key");
+        if (apiKey != null && !apiKey.isBlank()) {
+            return apiKey.trim();
+        }
+        throw new BusinessException(ErrorCode.UNAUTHORIZED, "Missing proxy credentials");
+    }
+
+    private URI buildUpstreamUri(URI baseUri, String requestUri, String query) {
+        String prefix = "/internal/llm-proxy";
+        String suffix = requestUri.startsWith(prefix) ? requestUri.substring(prefix.length()) : requestUri;
+        if (suffix.contains("..")) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid proxy path");
+        }
+        String basePath = baseUri.getPath() == null ? "" : baseUri.getPath().replaceAll("/+$", "");
+        // Avoid duplicating /v1 when client sends /v1/chat/completions and baseUrl already ends with /v1
+        if (basePath.endsWith("/v1") && suffix.startsWith("/v1/")) {
+            suffix = suffix.substring(3);
+        }
+        String full = baseUri.getScheme() + "://" + baseUri.getRawAuthority() + basePath + suffix;
+        if (query != null && !query.isBlank()) {
+            full += "?" + query;
+        }
+        return URI.create(full);
+    }
+
+    private byte[] readBoundedBody(HttpServletRequest req) throws IOException {
+        try (InputStream in = req.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_BODY_BYTES) {
+                    throw new BusinessException(ErrorCode.BAD_REQUEST, "Proxy request body exceeds 16MB");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static void appendTail(ByteArrayOutputStream tail, byte[] buf, int len) {
+        if (tail.size() + len <= USAGE_SNIFF_LIMIT) {
+            tail.write(buf, 0, len);
+        } else {
+            byte[] prev = tail.toByteArray();
+            tail.reset();
+            int keep = Math.max(0, USAGE_SNIFF_LIMIT - len);
+            if (keep > 0 && prev.length > 0) {
+                tail.write(prev, Math.max(0, prev.length - keep), Math.min(keep, prev.length));
+            }
+            int writeLen = Math.min(len, USAGE_SNIFF_LIMIT);
+            tail.write(buf, len - writeLen, writeLen);
+        }
+    }
+
+    private void recordProxyUsage(
+        ProxyTokenService.Claims claims,
+        ModelTarget target,
+        byte[] captured,
+        long latencyMs,
+        int statusCode
+    ) {
+        int inTok = 0;
+        int outTok = 0;
+        int cachedTok = 0;
+        try {
+            String text = new String(captured, StandardCharsets.UTF_8);
+            int idx = text.lastIndexOf("\"usage\"");
+            if (idx >= 0) {
+                int start = text.lastIndexOf('{', idx);
+                if (start >= 0) {
+                    JsonNode root = mapper.readTree(text.substring(start));
+                    JsonNode usage = root.has("usage") ? root.get("usage") : root;
+                    inTok = firstInt(usage, "prompt_tokens", "input_tokens");
+                    outTok = firstInt(usage, "completion_tokens", "output_tokens");
+                    if (usage.has("prompt_tokens_details")) {
+                        cachedTok = firstInt(usage.get("prompt_tokens_details"), "cached_tokens");
+                    } else if (usage.has("cache_read_input_tokens")) {
+                        cachedTok = usage.get("cache_read_input_tokens").asInt(0);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Usage extraction is best-effort for raw proxy streams
+        }
+        try {
+            String status = statusCode >= 200 && statusCode < 300 ? "OK" : "HTTP_" + statusCode;
+            configService.recordUsage(
+                claims.userId(), claims.exerciseId(), "PROXY", target, inTok, cachedTok, outTok, latencyMs, status);
+        } catch (Exception ex) {
+            LOG.debug("Proxy usage log write skipped: {}", ex.getMessage());
+        }
+    }
+
+    private static int firstInt(JsonNode node, String... fields) {
+        for (String f : fields) {
+            if (node != null && node.has(f) && node.get(f).isNumber()) {
+                return node.get(f).asInt(0);
+            }
+        }
+        return 0;
+    }
+}

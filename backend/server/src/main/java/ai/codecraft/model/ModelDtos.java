@@ -1,0 +1,96 @@
+package ai.codecraft.model;
+
+import dev.langchain4j.data.message.AiMessage;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+public final class ModelDtos {
+    private ModelDtos() {}
+
+    public enum ModelProtocol {
+        OPENAI_CHAT,
+        OPENAI_RESPONSES,
+        ANTHROPIC
+    }
+
+    public record ModelConfigView(
+        UUID id,
+        String scope,
+        String roleBinding,
+        String name,
+        String preset,
+        ModelProtocol protocol,
+        String baseUrl,
+        String modelId,
+        String apiKeyMasked,
+        int contextWindow,
+        int maxOutputTokens,
+        String thinkingMode,
+        String reasoningEffort,
+        Integer thinkingBudgetTokens,
+        Double temperature,
+        Instant updatedAt
+    ) {}
+
+    public record ModelConfigRequest(
+        String name,
+        String preset,
+        ModelProtocol protocol,
+        String baseUrl,
+        String modelId,
+        String apiKey,
+        Integer contextWindow,
+        Integer maxOutputTokens,
+        String thinkingMode,
+        String reasoningEffort,
+        Integer thinkingBudgetTokens,
+        Double temperature,
+        String roleBinding
+    ) {}
+
+    public record ModelTarget(
+        UUID configId,
+        UUID ownerUserId,
+        String name,
+        String preset,
+        ModelProtocol protocol,
+        String baseUrl,
+        String modelId,
+        String apiKey,
+        int contextWindow,
+        int maxOutputTokens,
+        boolean thinkingEnabled,
+        String reasoningEffort,
+        Integer thinkingBudgetTokens,
+        Double temperature
+    ) {
+        @Override
+        public String toString() {
+            return "ModelTarget[id=" + configId + ", model=" + modelId + ", protocol=" + protocol + "]";
+        }
+    }
+
+    public record StreamCallbacks(
+        Consumer<String> onTextDelta,
+        Consumer<String> onThinkingDelta,
+        Consumer<String> onToolDelta
+    ) {
+        public static StreamCallbacks noop() {
+            return new StreamCallbacks(s -> {}, s -> {}, s -> {});
+        }
+    }
+
+    public record ChatResult(
+        AiMessage aiMessage,
+        int inputTokens,
+        int cachedTokens,
+        int outputTokens,
+        long ttftMs,
+        long totalMs
+    ) {}
+
+    public record TestConnectionResult(boolean ok, long latencyMs, String modelId, String preview, String error) {}
+
+    public record UsageSummary(long totalCalls, long inputTokens, long cachedTokens, long outputTokens) {}
+}
