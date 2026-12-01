@@ -1,0 +1,237 @@
+import type {
+  ApiEnvelope,
+  BtwMessage,
+  CommandRunItem,
+  ControlLease,
+  CopilotConversation,
+  CopilotConversationDetail,
+  CopilotFollowup,
+  CopilotTask,
+  EvaluationReport,
+  ExerciseItem,
+  ExerciseSnapshot,
+  FileContent,
+  FileTree,
+  HistoryResponse,
+  InterviewerMessage,
+  ModelConfig,
+  ModelConfigPayload,
+  ProblemSummary,
+  SkillItem,
+  TestConnectionResult,
+  TestRunItem,
+  UsageSummary,
+  UserInfo,
+} from './types';
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+interface RequestOpts {
+  method?: string;
+  body?: unknown;
+  controlToken?: string | null;
+  signal?: AbortSignal;
+}
+
+async function request<T>(url: string, opts: RequestOpts = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (opts.controlToken) {
+    headers['X-Control-Token'] = opts.controlToken;
+  }
+  const res = await fetch(url, {
+    method: opts.method ?? 'GET',
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    credentials: 'include',
+    signal: opts.signal,
+  });
+  const text = await res.text();
+  let parsed: ApiEnvelope<T> | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;
+  } catch {
+    // non-json error
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, parsed?.code ?? 'HTTP_ERROR', parsed?.message ?? (text || res.statusText));
+  }
+  return (parsed?.data ?? (undefined as T));
+}
+
+export const authApi = {
+  me: () => request<UserInfo>('/api/auth/me'),
+  login: (username: string, password: string) =>
+    request<UserInfo>('/api/auth/login', { method: 'POST', body: { username, password } }),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<void>('/api/auth/password', { method: 'POST', body: { currentPassword, newPassword } }),
+  listUsers: () => request<UserInfo[]>('/api/admin/users'),
+  createUser: (username: string, password: string, role: 'ADMIN' | 'USER') =>
+    request<UserInfo>('/api/admin/users', { method: 'POST', body: { username, password, role } }),
+  resetPassword: (id: string, newPassword: string) =>
+    request<void>(`/api/admin/users/${id}/reset-password`, { method: 'POST', body: { newPassword } }),
+  setDisabled: (id: string, disabled: boolean) =>
+    request<void>(`/api/admin/users/${id}/disabled`, { method: 'PUT', body: { disabled } }),
+};
+
+export const modelApi = {
+  listPersonal: () => request<ModelConfig[]>('/api/models'),
+  createPersonal: (body: ModelConfigPayload) => request<ModelConfig>('/api/models', { method: 'POST', body }),
+  updatePersonal: (id: string, body: ModelConfigPayload) =>
+    request<ModelConfig>(`/api/models/${id}`, { method: 'PUT', body }),
+  deletePersonal: (id: string) => request<void>(`/api/models/${id}`, { method: 'DELETE' }),
+  testPersonal: (id: string) => request<TestConnectionResult>(`/api/models/${id}/test`, { method: 'POST' }),
+  usage: (exerciseId?: string) =>
+    request<UsageSummary>(exerciseId ? `/api/models/usage?exerciseId=${encodeURIComponent(exerciseId)}` : '/api/models/usage'),
+  listPlatform: () => request<ModelConfig[]>('/api/admin/models'),
+  upsertPlatform: (roleBinding: 'INTERVIEWER' | 'EVALUATOR', body: ModelConfigPayload) =>
+    request<ModelConfig>(`/api/admin/models/${roleBinding}`, { method: 'PUT', body }),
+  testPlatform: (roleBinding: 'INTERVIEWER' | 'EVALUATOR') =>
+    request<TestConnectionResult>(`/api/admin/models/${roleBinding}/test`, { method: 'POST' }),
+};
+
+export const skillApi = {
+  list: () => request<SkillItem[]>('/api/skills'),
+  create: (body: { name: string; description: string; content: string; enabled: boolean }) =>
+    request<SkillItem>('/api/skills', { method: 'POST', body }),
+  update: (id: string, body: { name: string; description: string; content: string; enabled: boolean }) =>
+    request<SkillItem>(`/api/skills/${id}`, { method: 'PUT', body }),
+  remove: (id: string) => request<void>(`/api/skills/${id}`, { method: 'DELETE' }),
+};
+
+export const exerciseApi = {
+  listProblems: () => request<ProblemSummary[]>('/api/problems'),
+  list: () => request<ExerciseItem[]>('/api/exercises'),
+  create: (problemId: string, selectedModelId?: string | null, approvalMode: 'AUTO' | 'ASK' = 'AUTO') =>
+    request<ExerciseItem>('/api/exercises', { method: 'POST', body: { problemId, selectedModelId, approvalMode } }),
+  snapshot: (id: string, signal?: AbortSignal) =>
+    request<ExerciseSnapshot>(`/api/exercises/${id}/snapshot`, { signal }),
+  remove: (id: string) => request<void>(`/api/exercises/${id}`, { method: 'DELETE' }),
+  updateSettings: (id: string, body: { selectedModelId?: string | null; approvalMode?: 'AUTO' | 'ASK' }) =>
+    request<ExerciseItem>(`/api/exercises/${id}/settings`, { method: 'PUT', body }),
+  acquireControl: (id: string, token?: string | null) =>
+    request<ControlLease>(`/api/exercises/${id}/control/acquire`, { method: 'POST', body: { token: token ?? '' } }),
+  takeoverControl: (id: string) =>
+    request<ControlLease>(`/api/exercises/${id}/control/takeover`, { method: 'POST' }),
+  start: (id: string, controlToken: string) =>
+    request<ExerciseItem>(`/api/exercises/${id}/start`, { method: 'POST', controlToken }),
+  advanceChallenge: (id: string, controlToken: string) =>
+    request<ExerciseItem>(`/api/exercises/${id}/advance-challenge`, { method: 'POST', controlToken }),
+  end: (id: string, controlToken: string) =>
+    request<ExerciseItem>(`/api/exercises/${id}/end`, { method: 'POST', controlToken }),
+  readFile: (id: string, path: string) =>
+    request<FileContent>(`/api/exercises/${id}/files/read?path=${encodeURIComponent(path)}`),
+  saveFile: (id: string, controlToken: string, path: string, content: string, expectedRevision: number) =>
+    request<FileTree>(`/api/exercises/${id}/files/save`, {
+      method: 'PUT',
+      controlToken,
+      body: { path, content, expectedRevision },
+    }),
+  grep: (id: string, pattern: string) =>
+    request<{ revision: number; lines: string[]; truncated: boolean }>(
+      `/api/exercises/${id}/files/grep?pattern=${encodeURIComponent(pattern)}`,
+    ),
+  history: (id: string, commitHash?: string) =>
+    request<HistoryResponse>(
+      commitHash
+        ? `/api/exercises/${id}/history?commitHash=${encodeURIComponent(commitHash)}`
+        : `/api/exercises/${id}/history`,
+    ),
+  restore: (id: string, controlToken: string, expectedRevision: number, commitHash: string) =>
+    request<FileTree>(`/api/exercises/${id}/restore`, {
+      method: 'POST',
+      controlToken,
+      body: { expectedRevision, commitHash, mode: 'ROLLBACK' },
+    }),
+  runTest: (id: string, controlToken: string, expectedRevision: number) =>
+    request<TestRunItem>(`/api/exercises/${id}/tests/run`, {
+      method: 'POST',
+      controlToken,
+      body: { expectedRevision },
+    }),
+  runCommand: (id: string, controlToken: string, command: string, directory = '') =>
+    request<CommandRunItem>(`/api/exercises/${id}/commands/run`, {
+      method: 'POST',
+      controlToken,
+      body: { command, directory },
+    }),
+  stopExecution: (id: string, controlToken: string, execId: string) =>
+    request<void>(`/api/exercises/${id}/executions/${execId}/stop`, { method: 'POST', controlToken }),
+};
+
+export const copilotApi = {
+  listConversations: (exerciseId: string) =>
+    request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`),
+  createConversation: (exerciseId: string, title?: string) =>
+    request<CopilotConversation>(`/api/exercises/${exerciseId}/copilot/conversations`, {
+      method: 'POST',
+      body: { title },
+    }),
+  detail: (exerciseId: string, convId: string, signal?: AbortSignal) =>
+    request<CopilotConversationDetail>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}`, { signal }),
+  send: (exerciseId: string, convId: string, controlToken: string, prompt: string) =>
+    request<CopilotTask>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/send`, {
+      method: 'POST',
+      controlToken,
+      body: { prompt },
+    }),
+  steer: (exerciseId: string, convId: string, controlToken: string, prompt: string) =>
+    request<void>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/steer`, {
+      method: 'POST',
+      controlToken,
+      body: { prompt },
+    }),
+  stop: (exerciseId: string, convId: string, controlToken: string) =>
+    request<void>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/stop`, {
+      method: 'POST',
+      controlToken,
+    }),
+  addFollowup: (exerciseId: string, convId: string, controlToken: string, prompt: string) =>
+    request<CopilotFollowup>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/followups`, {
+      method: 'POST',
+      controlToken,
+      body: { prompt },
+    }),
+  cancelFollowup: (exerciseId: string, convId: string, followupId: string, controlToken: string) =>
+    request<void>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/followups/${followupId}`, {
+      method: 'DELETE',
+      controlToken,
+    }),
+  decideApproval: (exerciseId: string, controlToken: string, approvalId: string, approved: boolean) =>
+    request<void>(`/api/exercises/${exerciseId}/copilot/approvals`, {
+      method: 'POST',
+      controlToken,
+      body: { approvalId, approved },
+    }),
+  askBtw: (exerciseId: string, convId: string, prompt: string) =>
+    request<BtwMessage>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/btw`, {
+      method: 'POST',
+      body: { prompt },
+    }),
+};
+
+export const aiApi = {
+  listInterviewer: (exerciseId: string) =>
+    request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`),
+  askInterviewer: (exerciseId: string, mode: 'CLARIFY' | 'HINT' | 'DEFENSE', content: string, hintLevel?: number) =>
+    request<InterviewerMessage>(`/api/exercises/${exerciseId}/interviewer/messages`, {
+      method: 'POST',
+      body: { mode, content, hintLevel },
+    }),
+  getReport: (exerciseId: string) =>
+    request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`),
+  retryReport: (exerciseId: string) =>
+    request<EvaluationReport>(`/api/exercises/${exerciseId}/report/retry`, { method: 'POST' }),
+};

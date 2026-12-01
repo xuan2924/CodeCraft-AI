@@ -8,5 +8,12 @@ export default ts.config(
   ...ts.configs.recommended,
   ...vue.configs['flat/recommended'],
   { files: ['**/*.vue'], languageOptions: { parserOptions: { parser: ts.parser } } },
-  { files: ['**/*.ts', '**/*.vue'], rules: { '@typescript-eslint/no-explicit-any': 'error' } },
+  {
+    files: ['**/*.ts', '**/*.vue'],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      'no-undef': 'off',
+      'vue/no-v-html': 'off',
+    },
+  },
 );

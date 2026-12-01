@@ -1,0 +1,441 @@
+<script setup lang="ts">
+import { CheckCircle2, Plus, Trash2, Zap } from '@lucide/vue';
+import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
+import { reactive, ref } from 'vue';
+import AppHeader from '@/components/AppHeader.vue';
+import { authApi, modelApi, skillApi } from '@/lib/api';
+import type { ModelProtocol, TestConnectionResult } from '@/lib/types';
+import { useAuthStore } from '@/stores/auth';
+
+const auth = useAuthStore();
+const qc = useQueryClient();
+const notice = ref('');
+const testResult = ref<Record<string, TestConnectionResult>>({});
+
+const { data: models } = useQuery({ queryKey: ['models'], queryFn: modelApi.listPersonal });
+const { data: usage } = useQuery({ queryKey: ['usage'], queryFn: () => modelApi.usage() });
+const { data: skills } = useQuery({ queryKey: ['skills'], queryFn: skillApi.list });
+const { data: platformModels } = useQuery({
+  queryKey: ['platform-models'],
+  queryFn: modelApi.listPlatform,
+  enabled: () => auth.user?.role === 'ADMIN',
+});
+const { data: users } = useQuery({
+  queryKey: ['admin-users'],
+  queryFn: authApi.listUsers,
+  enabled: () => auth.user?.role === 'ADMIN',
+});
+
+const modelForm = reactive({
+  name: '',
+  preset: 'OPENAI',
+  protocol: 'OPENAI_CHAT' as ModelProtocol,
+  baseUrl: 'https://api.openai.com/v1',
+  modelId: 'gpt-4o-mini',
+  apiKey: '',
+  contextWindow: 128000,
+  maxOutputTokens: 8192,
+  thinkingMode: 'OFF' as 'OFF' | 'ON',
+});
+
+const skillForm = reactive({ name: '', description: '', content: '', enabled: true });
+const userForm = reactive({ username: '', password: '', role: 'USER' as 'USER' | 'ADMIN' });
+const platformRole = ref<'INTERVIEWER' | 'EVALUATOR'>('INTERVIEWER');
+
+async function addModel() {
+  notice.value = '';
+  try {
+    await modelApi.createPersonal({ ...modelForm });
+    modelForm.name = '';
+    modelForm.apiKey = '';
+    await qc.invalidateQueries({ queryKey: ['models'] });
+    notice.value = '模型配置已加密保存（AES-256-GCM）';
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '保存失败';
+  }
+}
+
+async function deleteModel(id: string) {
+  await modelApi.deletePersonal(id);
+  await qc.invalidateQueries({ queryKey: ['models'] });
+}
+
+async function testModel(id: string) {
+  testResult.value = { ...testResult.value, [id]: await modelApi.testPersonal(id) };
+}
+
+async function savePlatformModel() {
+  notice.value = '';
+  try {
+    await modelApi.upsertPlatform(platformRole.value, { ...modelForm, name: modelForm.name || platformRole.value });
+    await qc.invalidateQueries({ queryKey: ['platform-models'] });
+    notice.value = `平台角色 ${platformRole.value} 模型已更新`;
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '保存失败';
+  }
+}
+
+async function addSkill() {
+  notice.value = '';
+  try {
+    await skillApi.create({ ...skillForm });
+    skillForm.name = '';
+    skillForm.description = '';
+    skillForm.content = '';
+    await qc.invalidateQueries({ queryKey: ['skills'] });
+    notice.value = 'Skill 已保存，将在 Copilot 对话中渐进式注入';
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '保存 Skill 失败';
+  }
+}
+
+async function deleteSkill(id: string) {
+  await skillApi.remove(id);
+  await qc.invalidateQueries({ queryKey: ['skills'] });
+}
+
+async function addUser() {
+  notice.value = '';
+  try {
+    await authApi.createUser(userForm.username, userForm.password, userForm.role);
+    userForm.username = '';
+    userForm.password = '';
+    await qc.invalidateQueries({ queryKey: ['admin-users'] });
+    notice.value = '用户已创建';
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '创建用户失败';
+  }
+}
+</script>
+
+<template>
+  <div class="flex min-h-screen flex-col bg-slate-950">
+    <AppHeader />
+    <main class="mx-auto w-full max-w-5xl flex-1 p-6">
+      <div
+        v-if="notice"
+        class="mb-4 rounded-lg border border-indigo-500/40 bg-indigo-950/30 px-4 py-2 text-xs text-indigo-200"
+      >
+        {{ notice }}
+      </div>
+
+      <TabsRoot default-value="models">
+        <TabsList class="mb-5 flex gap-1 border-b border-slate-800 pb-2 text-xs">
+          <TabsTrigger
+            value="models"
+            class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
+          >
+            个人模型与用量
+          </TabsTrigger>
+          <TabsTrigger
+            value="skills"
+            class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
+          >
+            渐进式 Skills
+          </TabsTrigger>
+          <TabsTrigger
+            v-if="auth.user?.role === 'ADMIN'"
+            value="platform"
+            class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
+          >
+            平台角色模型
+          </TabsTrigger>
+          <TabsTrigger
+            v-if="auth.user?.role === 'ADMIN'"
+            value="users"
+            class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
+          >
+            成员管理
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent
+          value="models"
+          class="space-y-6"
+        >
+          <div
+            v-if="usage"
+            class="grid grid-cols-4 gap-3 text-xs"
+          >
+            <div class="rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+              <div class="text-slate-400">
+                总调用次数
+              </div>
+              <div class="mt-1 font-mono text-lg text-white">
+                {{ usage.totalCalls }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+              <div class="text-slate-400">
+                Input Tokens
+              </div>
+              <div class="mt-1 font-mono text-lg text-white">
+                {{ usage.inputTokens.toLocaleString() }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+              <div class="text-slate-400">
+                Cached Tokens
+              </div>
+              <div class="mt-1 font-mono text-lg text-emerald-300">
+                {{ usage.cachedTokens.toLocaleString() }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-800 bg-slate-900/60 p-3">
+              <div class="text-slate-400">
+                Output Tokens
+              </div>
+              <div class="mt-1 font-mono text-lg text-white">
+                {{ usage.outputTokens.toLocaleString() }}
+              </div>
+            </div>
+          </div>
+
+          <form
+            class="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs md:grid-cols-3"
+            @submit.prevent="addModel"
+          >
+            <input
+              v-model="modelForm.name"
+              required
+              placeholder="配置名称（如 DeepSeek V3）"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+            <select
+              v-model="modelForm.protocol"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+              <option value="OPENAI_CHAT">
+                OPENAI_CHAT
+              </option>
+              <option value="OPENAI_RESPONSES">
+                OPENAI_RESPONSES
+              </option>
+              <option value="ANTHROPIC">
+                ANTHROPIC
+              </option>
+            </select>
+            <input
+              v-model="modelForm.modelId"
+              required
+              placeholder="modelId"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+            <input
+              v-model="modelForm.baseUrl"
+              required
+              placeholder="Base URL"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white md:col-span-2"
+            >
+            <input
+              v-model="modelForm.apiKey"
+              required
+              type="password"
+              placeholder="API Key (AES-GCM 加密存储)"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+            <button
+              type="submit"
+              class="flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus class="h-3.5 w-3.5" /> 添加个人模型
+            </button>
+          </form>
+
+          <div class="space-y-2">
+            <div
+              v-for="m in models"
+              :key="m.id"
+              class="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 text-xs"
+            >
+              <div>
+                <div class="font-semibold text-white">
+                  {{ m.name }} <span class="ml-2 font-mono text-indigo-300">{{ m.modelId }}</span>
+                </div>
+                <div class="mt-0.5 text-slate-400">
+                  {{ m.protocol }} · {{ m.baseUrl }} · Key {{ m.apiKeyMasked }}
+                </div>
+                <div
+                  v-if="testResult[m.id]"
+                  class="mt-1 text-[11px]"
+                  :class="testResult[m.id].ok ? 'text-emerald-400' : 'text-rose-400'"
+                >
+                  {{ testResult[m.id].ok ? `连通成功 (${testResult[m.id].latencyMs} ms): ${testResult[m.id].preview}` : testResult[m.id].error }}
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  class="flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
+                  @click="testModel(m.id)"
+                >
+                  <Zap class="h-3.5 w-3.5 text-amber-400" /> 测连通
+                </button>
+                <button
+                  class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
+                  @click="deleteModel(m.id)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </TabsContent>
+
+        <TabsContent
+          value="skills"
+          class="space-y-5"
+        >
+          <form
+            class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs"
+            @submit.prevent="addSkill"
+          >
+            <div class="grid gap-3 md:grid-cols-2">
+              <input
+                v-model="skillForm.name"
+                required
+                placeholder="Skill 名称（如 java-concurrency）"
+                class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              >
+              <input
+                v-model="skillForm.description"
+                required
+                placeholder="简短描述（注入系统提示词元数据）"
+                class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              >
+            </div>
+            <textarea
+              v-model="skillForm.content"
+              required
+              rows="4"
+              placeholder="完整 Markdown 指令内容（Copilot 按需调用 read_skill 读取）"
+              class="w-full rounded border border-slate-700 bg-slate-950 p-3 text-white"
+            />
+            <button
+              type="submit"
+              class="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500"
+            >
+              创建 Skill
+            </button>
+          </form>
+
+          <div class="space-y-2">
+            <div
+              v-for="s in skills"
+              :key="s.id"
+              class="flex items-start justify-between rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 text-xs"
+            >
+              <div>
+                <div class="font-semibold text-white">
+                  {{ s.name }}
+                </div>
+                <div class="text-slate-400">
+                  {{ s.description }}
+                </div>
+              </div>
+              <button
+                class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
+                @click="deleteSkill(s.id)"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </TabsContent>
+
+        <TabsContent
+          v-if="auth.user?.role === 'ADMIN'"
+          value="platform"
+          class="space-y-4 text-xs"
+        >
+          <div class="flex items-center gap-3">
+            <select
+              v-model="platformRole"
+              class="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+            >
+              <option value="INTERVIEWER">
+                INTERVIEWER (面试官)
+              </option>
+              <option value="EVALUATOR">
+                EVALUATOR (评测官)
+              </option>
+            </select>
+            <button
+              class="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500"
+              @click="savePlatformModel"
+            >
+              <CheckCircle2 class="h-3.5 w-3.5" /> 用上方表单绑定为平台角色模型
+            </button>
+          </div>
+          <div
+            v-for="pm in platformModels"
+            :key="pm.id"
+            class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5"
+          >
+            <div class="font-semibold text-indigo-300">
+              {{ pm.roleBinding }} · {{ pm.modelId }}
+            </div>
+            <div class="text-slate-400">
+              {{ pm.protocol }} · {{ pm.baseUrl }} · Key {{ pm.apiKeyMasked }}
+            </div>
+          </div>
+        </TabsContent>
+
+        <TabsContent
+          v-if="auth.user?.role === 'ADMIN'"
+          value="users"
+          class="space-y-4 text-xs"
+        >
+          <form
+            class="flex flex-wrap gap-2"
+            @submit.prevent="addUser"
+          >
+            <input
+              v-model="userForm.username"
+              required
+              placeholder="用户名"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+            <input
+              v-model="userForm.password"
+              required
+              type="password"
+              placeholder="初始密码 (>=8位)"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+            <select
+              v-model="userForm.role"
+              class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+            >
+              <option value="USER">
+                USER
+              </option>
+              <option value="ADMIN">
+                ADMIN
+              </option>
+            </select>
+            <button
+              type="submit"
+              class="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500"
+            >
+              新增成员
+            </button>
+          </form>
+          <div class="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-900/50">
+            <div
+              v-for="u in users"
+              :key="u.id"
+              class="flex items-center justify-between px-4 py-2.5"
+            >
+              <div>
+                <span class="font-medium text-white">{{ u.username }}</span>
+                <span class="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-indigo-300">{{ u.role }}</span>
+              </div>
+              <span class="text-slate-400">{{ u.disabled ? '已禁用' : '正常' }}</span>
+            </div>
+          </div>
+        </TabsContent>
+      </TabsRoot>
+    </main>
+  </div>
+</template>
