@@ -1,0 +1,668 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/stdcopy"
+)
+
+const (
+	labelManaged  = "codecraft.managed"
+	labelExercise = "codecraft.exercise"
+	labelKind     = "codecraft.kind"
+	idleTTL       = 15 * time.Minute
+	maxLogBytes   = 512 * 1024
+)
+
+type Config struct {
+	DataDir         string
+	RunnerImage     string
+	InternalNetwork string
+	JavaInternalURL string
+	MaxContainers   int
+}
+
+type managedContainer struct {
+	mu          sync.Mutex
+	id          string
+	kind        string // "test" or "dev"
+	sockDir     string
+	sockPath    string
+	proxyBridge *ProxyBridge
+	lastUsed    time.Time
+}
+
+// DockerPool manages per-exercise L2 offline hot-test containers and static-internal resident dev containers.
+type DockerPool struct {
+	cfg    Config
+	cli    *client.Client
+	sem    chan struct{}
+	stopCh chan struct{}
+
+	mu         sync.Mutex
+	testPool   map[string]*managedContainer
+	devPool    map[string]*managedContainer
+	dockerUp   bool
+}
+
+func NewDockerPool(ctx context.Context, cfg Config) (*DockerPool, error) {
+	if cfg.MaxContainers <= 0 {
+		cfg.MaxContainers = 16
+	}
+	if cfg.RunnerImage == "" {
+		cfg.RunnerImage = "codecraft-runner:latest"
+	}
+	if cfg.InternalNetwork == "" {
+		cfg.InternalNetwork = "codecraft_sandbox_internal"
+	}
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	if err != nil {
+		return nil, err
+	}
+	p := &DockerPool{
+		cfg:      cfg,
+		cli:      cli,
+		sem:      make(chan struct{}, cfg.MaxContainers),
+		stopCh:   make(chan struct{}),
+		testPool: make(map[string]*managedContainer),
+		devPool:  make(map[string]*managedContainer),
+	}
+	if _, err := cli.Ping(ctx); err == nil {
+		p.dockerUp = true
+		p.cleanupManagedContainers(ctx)
+	} else {
+		log.Printf("docker daemon unreachable at startup (%v); pool will retry lazily", err)
+	}
+	go p.reaperLoop()
+	return p, nil
+}
+
+func (p *DockerPool) Ready() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := p.cli.Ping(ctx)
+	p.mu.Lock()
+	p.dockerUp = err == nil
+	p.mu.Unlock()
+	return err == nil
+}
+
+func (p *DockerPool) ActiveContainers() uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return uint32(len(p.testPool) + len(p.devPool))
+}
+
+func (p *DockerPool) MaxContainers() uint32 {
+	return uint32(p.cfg.MaxContainers)
+}
+
+// RunTest sends candidate source files to the exercise's exclusive offline L2 HotTestDaemon container over Unix socket.
+func (p *DockerPool) RunTest(
+	ctx context.Context,
+	exerciseID, problemID, target string,
+	timeoutSec int,
+	files map[string][]byte,
+) (*TestResult, error) {
+	mc, err := p.ensureTestContainer(ctx, exerciseID)
+	if err != nil {
+		return nil, err
+	}
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	mc.lastUsed = time.Now()
+
+	res, err := sendUnixTestRequest(ctx, mc.sockPath, problemID, target, timeoutSec, files)
+	if err != nil {
+		// If cancelled or container died, tear down this exercise's test container so next run starts clean
+		p.removeTestContainer(context.Background(), exerciseID, mc)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return &TestResult{State: "CANCELLED", Output: "Test execution cancelled"}, nil
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+func (p *DockerPool) RunCommand(
+	ctx context.Context,
+	exerciseID, problemID, wsDir, command, dir, proxyToken string,
+	onOutput func(channel string, data []byte),
+) (*CommandResult, error) {
+	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	if err != nil {
+		return nil, err
+	}
+	mc.mu.Lock()
+	mc.lastUsed = time.Now()
+	containerID := mc.id
+	mc.mu.Unlock()
+
+	workDir := "/workspace"
+	if dir != "" && !strings.Contains(dir, "..") && !strings.HasPrefix(dir, "/") {
+		workDir = "/workspace/" + dir
+	}
+	execCfg := container.ExecOptions{
+		Cmd:          []string{"bash", "-lc", command},
+		WorkingDir:   workDir,
+		AttachStdout: true,
+		AttachStderr: true,
+		Env:          devContainerEnv(proxyToken),
+	}
+	created, err := p.cli.ContainerExecCreate(ctx, containerID, execCfg)
+	if err != nil {
+		return nil, err
+	}
+	attached, err := p.cli.ContainerExecAttach(ctx, created.ID, container.ExecAttachOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer attached.Close()
+
+	var totalBytes int64
+	outW := &callbackWriter{channel: "stdout", limit: maxLogBytes, written: &totalBytes, fn: onOutput}
+	errW := &callbackWriter{channel: "stderr", limit: maxLogBytes, written: &totalBytes, fn: onOutput}
+
+	copyDone := make(chan error, 1)
+	go func() {
+		_, cpErr := stdcopy.StdCopy(outW, errW, attached.Reader)
+		copyDone <- cpErr
+	}()
+
+	select {
+	case <-ctx.Done():
+		attached.Close()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &CommandResult{State: "TIMEOUT", ExitCode: 124}, nil
+		}
+		return &CommandResult{State: "CANCELLED", ExitCode: 130}, nil
+	case <-copyDone:
+	}
+
+	inspect, err := p.cli.ContainerExecInspect(context.Background(), created.ID)
+	if err != nil {
+		return &CommandResult{State: "ERROR", ExitCode: -1}, err
+	}
+	return &CommandResult{State: "EXITED", ExitCode: int32(inspect.ExitCode)}, nil
+}
+
+func (p *DockerPool) AttachTerminal(
+	ctx context.Context,
+	exerciseID, problemID, wsDir string,
+	cols, rows uint32,
+	proxyToken string,
+) (TerminalHandle, error) {
+	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	if err != nil {
+		return nil, err
+	}
+	mc.mu.Lock()
+	mc.lastUsed = time.Now()
+	containerID := mc.id
+	mc.mu.Unlock()
+
+	if cols == 0 {
+		cols = 80
+	}
+	if rows == 0 {
+		rows = 24
+	}
+	execCfg := container.ExecOptions{
+		Cmd:          []string{"bash", "-i"},
+		WorkingDir:   "/workspace",
+		Tty:          true,
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		Env:          append(devContainerEnv(proxyToken), "TERM=xterm-256color"),
+	}
+	created, err := p.cli.ContainerExecCreate(ctx, containerID, execCfg)
+	if err != nil {
+		return nil, err
+	}
+	attached, err := p.cli.ContainerExecAttach(ctx, created.ID, container.ExecAttachOptions{Tty: true})
+	if err != nil {
+		return nil, err
+	}
+	_ = p.cli.ContainerExecResize(ctx, created.ID, container.ResizeOptions{Height: uint(rows), Width: uint(cols)})
+
+	return &dockerTerminal{
+		cli:    p.cli,
+		execID: created.ID,
+		conn:   attached.Conn,
+		reader: attached.Reader,
+		close:  attached.Close,
+	}, nil
+}
+
+func (p *DockerPool) EvictExercise(ctx context.Context, exerciseID string) {
+	p.mu.Lock()
+	tc := p.testPool[exerciseID]
+	dc := p.devPool[exerciseID]
+	delete(p.testPool, exerciseID)
+	delete(p.devPool, exerciseID)
+	p.mu.Unlock()
+	if tc != nil {
+		p.destroyContainer(ctx, tc)
+	}
+	if dc != nil {
+		p.destroyContainer(ctx, dc)
+	}
+}
+
+func (p *DockerPool) Close(ctx context.Context) {
+	close(p.stopCh)
+	p.mu.Lock()
+	var all []*managedContainer
+	for k, v := range p.testPool {
+		all = append(all, v)
+		delete(p.testPool, k)
+	}
+	for k, v := range p.devPool {
+		all = append(all, v)
+		delete(p.devPool, k)
+	}
+	p.mu.Unlock()
+	for _, mc := range all {
+		p.destroyContainer(ctx, mc)
+	}
+	p.cleanupManagedContainers(ctx)
+	_ = p.cli.Close()
+}
+
+func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string) (*managedContainer, error) {
+	p.mu.Lock()
+	if existing, ok := p.testPool[exerciseID]; ok {
+		p.mu.Unlock()
+		return existing, nil
+	}
+	p.mu.Unlock()
+
+	if err := p.acquireSlot(ctx); err != nil {
+		return nil, err
+	}
+	sockDir := filepath.Join(p.cfg.DataDir, "sockets", "test-"+exerciseID)
+	_ = os.RemoveAll(sockDir)
+	if err := os.MkdirAll(sockDir, 0o777); err != nil {
+		p.releaseSlot()
+		return nil, err
+	}
+	sockPath := filepath.Join(sockDir, "test.sock")
+
+	pids := int64(128)
+	resp, err := p.cli.ContainerCreate(ctx,
+		&container.Config{
+			Image: p.cfg.RunnerImage,
+			Labels: map[string]string{
+				labelManaged:  "true",
+				labelExercise: exerciseID,
+				labelKind:     "test",
+			},
+		},
+		&container.HostConfig{
+			NetworkMode: "none",
+			Resources: container.Resources{
+				Memory:    768 * 1024 * 1024,
+				NanoCPUs:  1_000_000_000,
+				PidsLimit: &pids,
+			},
+			CapDrop:     []string{"ALL"},
+			SecurityOpt: []string{"no-new-privileges:true"},
+			Mounts: []mount.Mount{
+				{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
+			},
+		},
+		nil, nil, "")
+	if err != nil {
+		p.releaseSlot()
+		return nil, fmt.Errorf("create test container: %w", err)
+	}
+	if err := p.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+		_ = p.cli.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+		p.releaseSlot()
+		return nil, fmt.Errorf("start test container: %w", err)
+	}
+	// Wait briefly for HotTestDaemon Unix socket to become ready (~300-600ms once on first run)
+	if err := waitForSocket(ctx, sockPath, 10*time.Second); err != nil {
+		_ = p.cli.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+		p.releaseSlot()
+		return nil, err
+	}
+	mc := &managedContainer{
+		id:       resp.ID,
+		kind:     "test",
+		sockDir:  sockDir,
+		sockPath: sockPath,
+		lastUsed: time.Now(),
+	}
+	p.mu.Lock()
+	p.testPool[exerciseID] = mc
+	p.mu.Unlock()
+	return mc, nil
+}
+
+func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir string) (*managedContainer, error) {
+	p.mu.Lock()
+	if existing, ok := p.devPool[exerciseID]; ok {
+		p.mu.Unlock()
+		return existing, nil
+	}
+	p.mu.Unlock()
+
+	if err := p.acquireSlot(ctx); err != nil {
+		return nil, err
+	}
+	sockDir := filepath.Join(p.cfg.DataDir, "sockets", "dev-"+exerciseID)
+	cacheDir := filepath.Join(p.cfg.DataDir, "cache")
+	_ = os.MkdirAll(sockDir, 0o755)
+	_ = os.MkdirAll(cacheDir, 0o755)
+	proxySock := filepath.Join(sockDir, "proxy.sock")
+	bridge, _ := StartProxyBridge(proxySock, p.cfg.JavaInternalURL)
+
+	pids := int64(256)
+	netCfg := &network.NetworkingConfig{
+		EndpointsConfig: map[string]*network.EndpointSettings{
+			p.cfg.InternalNetwork: {},
+		},
+	}
+	resp, err := p.cli.ContainerCreate(ctx,
+		&container.Config{
+			Image:      p.cfg.RunnerImage,
+			Cmd:        []string{"sleep", "infinity"},
+			WorkingDir: "/workspace",
+			Labels: map[string]string{
+				labelManaged:  "true",
+				labelExercise: exerciseID,
+				labelKind:     "dev",
+			},
+		},
+		&container.HostConfig{
+			NetworkMode: container.NetworkMode(p.cfg.InternalNetwork),
+			Resources: container.Resources{
+				Memory:    1024 * 1024 * 1024,
+				NanoCPUs:  1_000_000_000,
+				PidsLimit: &pids,
+			},
+			CapDrop:     []string{"ALL"},
+			SecurityOpt: []string{"no-new-privileges:true"},
+			Mounts: []mount.Mount{
+				{Type: mount.TypeBind, Source: wsDir, Target: "/workspace"},
+				{Type: mount.TypeBind, Source: cacheDir, Target: "/cache"},
+				{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
+			},
+		},
+		netCfg, nil, "")
+	if err != nil {
+		bridge.Close()
+		p.releaseSlot()
+		return nil, fmt.Errorf("create dev container: %w", err)
+	}
+	if err := p.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+		_ = p.cli.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+		bridge.Close()
+		p.releaseSlot()
+		return nil, fmt.Errorf("start dev container: %w", err)
+	}
+	mc := &managedContainer{
+		id:          resp.ID,
+		kind:        "dev",
+		sockDir:     sockDir,
+		sockPath:    proxySock,
+		proxyBridge: bridge,
+		lastUsed:    time.Now(),
+	}
+	p.mu.Lock()
+	p.devPool[exerciseID] = mc
+	p.mu.Unlock()
+	return mc, nil
+}
+
+func (p *DockerPool) removeTestContainer(ctx context.Context, exerciseID string, mc *managedContainer) {
+	p.mu.Lock()
+	if cur, ok := p.testPool[exerciseID]; ok && cur == mc {
+		delete(p.testPool, exerciseID)
+	}
+	p.mu.Unlock()
+	p.destroyContainer(ctx, mc)
+}
+
+func (p *DockerPool) destroyContainer(ctx context.Context, mc *managedContainer) {
+	if mc == nil {
+		return
+	}
+	if mc.proxyBridge != nil {
+		mc.proxyBridge.Close()
+	}
+	rmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = p.cli.ContainerRemove(rmCtx, mc.id, container.RemoveOptions{Force: true})
+	if mc.sockDir != "" {
+		_ = os.RemoveAll(mc.sockDir)
+	}
+	p.releaseSlot()
+}
+
+func (p *DockerPool) cleanupManagedContainers(ctx context.Context) {
+	args := filters.NewArgs(filters.Arg("label", labelManaged+"=true"))
+	list, err := p.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: args})
+	if err != nil {
+		return
+	}
+	for _, c := range list {
+		_ = p.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true})
+	}
+}
+
+func (p *DockerPool) reaperLoop() {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		case <-ticker.C:
+			p.evictIdle()
+		}
+	}
+}
+
+func (p *DockerPool) evictIdle() {
+	now := time.Now()
+	var stale []*managedContainer
+	p.mu.Lock()
+	for id, mc := range p.testPool {
+		if now.Sub(mc.lastUsed) > idleTTL {
+			stale = append(stale, mc)
+			delete(p.testPool, id)
+		}
+	}
+	for id, mc := range p.devPool {
+		if now.Sub(mc.lastUsed) > idleTTL {
+			stale = append(stale, mc)
+			delete(p.devPool, id)
+		}
+	}
+	p.mu.Unlock()
+	for _, mc := range stale {
+		p.destroyContainer(context.Background(), mc)
+	}
+}
+
+func (p *DockerPool) acquireSlot(ctx context.Context) error {
+	select {
+	case p.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *DockerPool) releaseSlot() {
+	select {
+	case <-p.sem:
+	default:
+	}
+}
+
+func sendUnixTestRequest(
+	ctx context.Context,
+	sockPath, problemID, target string,
+	timeoutSec int,
+	files map[string][]byte,
+) (*TestResult, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", sockPath)
+	if err != nil {
+		return nil, fmt.Errorf("dial hot test socket: %w", err)
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(time.Duration(timeoutSec+10) * time.Second))
+	}
+
+	header, _ := json.Marshal(map[string]any{
+		"problemId":      problemID,
+		"target":         target,
+		"timeoutSeconds": timeoutSec,
+		"fileCount":      len(files),
+	})
+	bw := bufio.NewWriter(conn)
+	if err := writeLenBytes(bw, header); err != nil {
+		return nil, err
+	}
+	for rel, content := range files {
+		if err := writeLenBytes(bw, []byte(rel)); err != nil {
+			return nil, err
+		}
+		if err := writeLenBytes(bw, content); err != nil {
+			return nil, err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return nil, err
+	}
+
+	var respLen uint32
+	if err := binary.Read(conn, binary.BigEndian, &respLen); err != nil {
+		return nil, fmt.Errorf("read test response header: %w", err)
+	}
+	if respLen == 0 || respLen > 4*1024*1024 {
+		return nil, fmt.Errorf("invalid test response length: %d", respLen)
+	}
+	buf := make([]byte, respLen)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		return nil, fmt.Errorf("read test response body: %w", err)
+	}
+	var res TestResult
+	if err := json.Unmarshal(buf, &res); err != nil {
+		return nil, fmt.Errorf("decode test result: %w", err)
+	}
+	return &res, nil
+}
+
+func writeLenBytes(w io.Writer, b []byte) error {
+	if err := binary.Write(w, binary.BigEndian, uint32(len(b))); err != nil {
+		return err
+	}
+	_, err := w.Write(b)
+	return err
+}
+
+func waitForSocket(ctx context.Context, sockPath string, maxWait time.Duration) error {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		if conn, err := net.DialTimeout("unix", sockPath, 200*time.Millisecond); err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("timed out waiting for HotTestDaemon socket %s", sockPath)
+}
+
+func devContainerEnv(proxyToken string) []string {
+	env := []string{
+		"MAVEN_OPTS=-Dmaven.repo.local=/cache/m2",
+		"CODECRAFT_LLM_PROXY_SOCK=/run/codecraft/proxy.sock",
+	}
+	if proxyToken != "" {
+		env = append(env,
+			"OPENAI_API_KEY="+proxyToken,
+			"ANTHROPIC_API_KEY="+proxyToken,
+			"CODECRAFT_LLM_PROXY_TOKEN="+proxyToken,
+		)
+	}
+	return env
+}
+
+type callbackWriter struct {
+	channel string
+	limit   int64
+	written *int64
+	fn      func(string, []byte)
+}
+
+func (w *callbackWriter) Write(p []byte) (int, error) {
+	if w.fn != nil && *w.written < w.limit {
+		rem := w.limit - *w.written
+		take := int64(len(p))
+		if take > rem {
+			take = rem
+		}
+		if take > 0 {
+			cp := make([]byte, take)
+			copy(cp, p[:take])
+			*w.written += take
+			w.fn(w.channel, cp)
+		}
+	}
+	return len(p), nil
+}
+
+type dockerTerminal struct {
+	cli    *client.Client
+	execID string
+	conn   net.Conn
+	reader *bufio.Reader
+	close  func()
+}
+
+func (t *dockerTerminal) Read(p []byte) (int, error)  { return t.reader.Read(p) }
+func (t *dockerTerminal) Write(p []byte) (int, error) { return t.conn.Write(p) }
+func (t *dockerTerminal) Close() error                { t.close(); return nil }
+
+func (t *dockerTerminal) Resize(ctx context.Context, cols, rows uint32) error {
+	return t.cli.ContainerExecResize(ctx, t.execID, container.ResizeOptions{Height: uint(rows), Width: uint(cols)})
+}
+
+func (t *dockerTerminal) WaitExit(ctx context.Context) int32 {
+	inspect, err := t.cli.ContainerExecInspect(ctx, t.execID)
+	if err != nil {
+		return -1
+	}
+	return int32(inspect.ExitCode)
+}
