@@ -43,6 +43,7 @@ func main() {
 		DevImage:        devImage,
 		InternalNetwork: internalNet,
 		JavaInternalURL: javaInternalURL,
+		RpcKey:          rpcKey,
 		MaxContainers:   maxContainers,
 		LookupRuntime: func(problemID string) (runner.RuntimeLimits, bool) {
 			spec, ok := wsMgr.Problem(problemID)

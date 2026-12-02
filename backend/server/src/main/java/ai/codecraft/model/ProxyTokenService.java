@@ -20,6 +20,9 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class ProxyTokenService {
+    public static final String BRIDGE_EXERCISE_HEADER = "X-Proxy-Exercise-Id";
+    public static final String BRIDGE_SIGNATURE_HEADER = "X-Proxy-Bridge-Sig";
+
     private final byte[] hmacKey;
     private final Duration ttl;
     private final Clock clock;
@@ -64,22 +67,55 @@ public class ProxyTokenService {
         if (!MessageDigest.isEqual(sig.getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8))) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token signature");
         }
-        String decoded = new String(Base64.getUrlDecoder().decode(encoded), StandardCharsets.UTF_8);
+        String decoded;
+        try {
+            decoded = new String(Base64.getUrlDecoder().decode(encoded), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token encoding");
+        }
         String[] parts = decoded.split("\\|");
         if (parts.length != 4) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token payload");
         }
-        long exp = Long.parseLong(parts[3]);
-        if (clock.millis() > exp) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED, "Proxy token expired");
+        try {
+            long exp = Long.parseLong(parts[3]);
+            if (clock.millis() > exp) {
+                throw new BusinessException(ErrorCode.UNAUTHORIZED, "Proxy token expired");
+            }
+            return new Claims(UUID.fromString(parts[0]), UUID.fromString(parts[1]), UUID.fromString(parts[2]), exp);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token payload");
         }
-        return new Claims(UUID.fromString(parts[0]), UUID.fromString(parts[1]), UUID.fromString(parts[2]), exp);
+    }
+
+    /** Computes base64url HMAC-SHA256 signature binding a Go ProxyBridge UDS exerciseId using rpcKey. */
+    public static String signBridgeExercise(String exerciseId, String rpcKey) {
+        return hmacSha256Base64Url(rpcKey.getBytes(StandardCharsets.UTF_8), exerciseId);
+    }
+
+    /** Verifies Go ProxyBridge exercise binding signature when rpcKey is configured. */
+    public static boolean verifyBridgeExercise(String exerciseId, String providedSignature, String rpcKey) {
+        if (rpcKey == null || rpcKey.isBlank()) {
+            return true;
+        }
+        if (exerciseId == null || exerciseId.isBlank() || providedSignature == null || providedSignature.isBlank()) {
+            return false;
+        }
+        String expected = signBridgeExercise(exerciseId, rpcKey);
+        return MessageDigest.isEqual(
+            providedSignature.getBytes(StandardCharsets.UTF_8),
+            expected.getBytes(StandardCharsets.UTF_8)
+        );
     }
 
     private String sign(String data) {
+        return hmacSha256Base64Url(hmacKey, data);
+    }
+
+    private static String hmacSha256Base64Url(byte[] key, String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception ex) {
             throw new IllegalStateException("HMAC unavailable", ex);
