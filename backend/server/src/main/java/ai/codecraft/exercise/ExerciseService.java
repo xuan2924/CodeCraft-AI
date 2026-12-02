@@ -42,6 +42,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -113,6 +114,13 @@ public class ExerciseService {
             .query(this::mapExercise)
             .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Exercise not found"));
+    }
+
+    public Optional<String> findStateForOwner(UUID userId, UUID exerciseId) {
+        return jdbc.sql("SELECT state FROM exercises WHERE id = ? AND user_id = ?")
+            .params(exerciseId, userId)
+            .query(String.class)
+            .optional();
     }
 
     public ExerciseView requireById(UUID exerciseId) {

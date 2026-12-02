@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -166,7 +167,7 @@ public class EvaluatorService {
             ExerciseView ex = exercises.requireById(exerciseId);
             ProblemCatalog.ProblemDefinition prob = problems.require(ex.problemId());
             List<TestRunView> tests = exercises.listTestRuns(exerciseId, 20);
-            ModelTarget target = modelConfigs.resolvePlatformRole("EVALUATOR", userId);
+            ModelTarget target = modelConfigs.resolvePlatformRole("EVALUATOR");
 
             Map<String, Object> facts = buildObjectiveFacts(ex, tests);
             String evidencePrompt = buildEvaluationPrompt(ex, prob, tests, facts);
@@ -190,8 +191,9 @@ public class EvaluatorService {
                     think -> { },
                     tool -> { }
                 ));
-            String markdown = res.aiMessage() != null && res.aiMessage().text() != null
+            String rawMarkdown = res.aiMessage() != null && res.aiMessage().text() != null
                 ? res.aiMessage().text() : mdBuf.toString();
+            String markdown = anchorReportMarkdown(ex, tests, facts, rawMarkdown);
 
             jdbc.sql("""
                 UPDATE evaluation_reports
@@ -221,14 +223,75 @@ public class EvaluatorService {
         facts.put("basePassed", tests.stream().anyMatch(t -> "BASE".equals(t.target()) && "PASSED".equals(t.state())));
         facts.put("challengePassed", tests.stream().anyMatch(t -> "CHALLENGE".equals(t.target()) && "PASSED".equals(t.state())));
         if (bestBase != null) {
-            facts.put("latestBase", Map.of("state", bestBase.state(), "passed", bestBase.passedCount(),
-                "failed", bestBase.failedCount(), "compileMs", bestBase.compileMs(), "testMs", bestBase.testMs()));
+            facts.put("latestBase", buildSuiteFact(bestBase));
         }
         if (bestChal != null) {
-            facts.put("latestChallenge", Map.of("state", bestChal.state(), "passed", bestChal.passedCount(),
-                "failed", bestChal.failedCount(), "compileMs", bestChal.compileMs(), "testMs", bestChal.testMs()));
+            facts.put("latestChallenge", buildSuiteFact(bestChal));
         }
         return facts;
+    }
+
+    private static Map<String, Object> buildSuiteFact(TestRunView run) {
+        int passed = Math.max(0, run.passedCount());
+        int failed = Math.max(0, run.failedCount());
+        int errors = Math.max(0, run.errorCount());
+        int skipped = Math.max(0, run.skippedCount());
+        int total = passed + failed + errors + skipped;
+        double passRate = total == 0 ? 0.0 : Math.round((passed * 1000.0) / total) / 10.0;
+        Map<String, Object> suite = new LinkedHashMap<>();
+        suite.put("state", run.state());
+        suite.put("passed", passed);
+        suite.put("failed", failed);
+        suite.put("errors", errors);
+        suite.put("skipped", skipped);
+        suite.put("total", total);
+        suite.put("passRate", passRate);
+        suite.put("compileMs", run.compileMs());
+        suite.put("testMs", run.testMs());
+        return suite;
+    }
+
+    private static String anchorReportMarkdown(
+        ExerciseView ex, List<TestRunView> tests, Map<String, Object> facts, String modelMarkdown
+    ) {
+        TestRunView latestBase = tests.stream().filter(t -> "BASE".equals(t.target())).findFirst().orElse(null);
+        TestRunView latestChal = tests.stream().filter(t -> "CHALLENGE".equals(t.target())).findFirst().orElse(null);
+        boolean basePassed = Boolean.TRUE.equals(facts.get("basePassed"));
+        boolean challengePassed = Boolean.TRUE.equals(facts.get("challengePassed"));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("## 平台核验客观事实（冻结 test_runs 快照，不可篡改）\n\n");
+        sb.append("- **题目**: `").append(ex.problemId()).append("`\n");
+        sb.append("- **到达阶段**: `").append(ex.stage()).append("`\n");
+        sb.append("- **隐藏测试总运行次数**: ").append(tests.size()).append('\n');
+        sb.append("- **BASE 是否曾通过**: ").append(basePassed ? "YES" : "NO").append('\n');
+        sb.append("- **CHALLENGE 是否曾通过**: ").append(challengePassed ? "YES" : "NO").append("\n\n");
+        sb.append("| 阶段 | 最新状态 | 通过 | 失败 | 错误 | 跳过 | 通过率 | 编译耗时 | 测试耗时 |\n");
+        sb.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        sb.append(formatSuiteRow("BASE", latestBase)).append('\n');
+        sb.append(formatSuiteRow("CHALLENGE", latestChal)).append("\n\n");
+        sb.append("> 以上数据由平台后端直接从冻结的 `test_runs` 记录生成，AI 模型输出不可改写。\n\n");
+        sb.append("---\n\n");
+        String body = modelMarkdown == null ? "" : modelMarkdown.trim();
+        if (!body.isEmpty()) {
+            sb.append(body);
+        }
+        return sb.toString();
+    }
+
+    private static String formatSuiteRow(String target, TestRunView run) {
+        if (run == null) {
+            return "| " + target + " | NOT_RUN | 0 | 0 | 0 | 0 | 0.0% | - | - |";
+        }
+        int passed = Math.max(0, run.passedCount());
+        int failed = Math.max(0, run.failedCount());
+        int errors = Math.max(0, run.errorCount());
+        int skipped = Math.max(0, run.skippedCount());
+        int total = passed + failed + errors + skipped;
+        double rate = total == 0 ? 0.0 : (passed * 100.0) / total;
+        return String.format(Locale.ROOT,
+            "| %s | %s | %d | %d | %d | %d | %.1f%% | %dms | %dms |",
+            target, run.state(), passed, failed, errors, skipped, rate, run.compileMs(), run.testMs());
     }
 
     private String buildEvaluationPrompt(
@@ -244,27 +307,49 @@ public class EvaluatorService {
                 .append(" failed=").append(t.failedCount()).append(" errors=").append(t.errorCount())
                 .append(" compileMs=").append(t.compileMs()).append(" testMs=").append(t.testMs()).append('\n');
         }
-        sb.append("\n### Candidate Code Snapshot (Untrusted)\n<untrusted_content>\n");
+        sb.append("\n### Candidate Code Snapshot (Untrusted)\n");
+        StringBuilder codeBuf = new StringBuilder();
         try {
             FileTreeView tree = exercises.listFiles(ex.userId(), ex.id());
+            List<String> editableRoots = prob.summary().editableRoots();
             int budget = 18_000;
             for (String p : tree.paths()) {
-                if (!p.startsWith("src/main/java/")) {
+                if (!isUnderEditableRoots(p, editableRoots)) {
                     continue;
                 }
                 var fc = exercises.readFile(ex.userId(), ex.id(), p);
                 String body = fc.content().length() > budget ? fc.content().substring(0, budget) : fc.content();
-                sb.append("// FILE: ").append(p).append('\n').append(body).append("\n\n");
+                codeBuf.append("// FILE: ").append(p).append('\n').append(body).append("\n\n");
                 budget -= body.length();
                 if (budget <= 0) {
                     break;
                 }
             }
         } catch (Exception exRead) {
-            sb.append("(Workspace snapshot unavailable: ").append(exRead.getMessage()).append(")\n");
+            codeBuf.append("(Workspace snapshot unavailable: ").append(exRead.getMessage()).append(")\n");
         }
-        sb.append("</untrusted_content>\n");
+        sb.append(UntrustedContent.wrap(codeBuf.toString())).append('\n');
         return sb.toString();
+    }
+
+    private static boolean isUnderEditableRoots(String path, List<String> editableRoots) {
+        if (path == null || path.isBlank() || editableRoots == null || editableRoots.isEmpty()) {
+            return false;
+        }
+        String normalizedPath = path.replace('\\', '/');
+        for (String rawRoot : editableRoots) {
+            if (rawRoot == null || rawRoot.isBlank()) {
+                continue;
+            }
+            String root = rawRoot.replace('\\', '/');
+            while (root.endsWith("/") && root.length() > 1) {
+                root = root.substring(0, root.length() - 1);
+            }
+            if (normalizedPath.equals(root) || normalizedPath.startsWith(root + "/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Optional<ReportView> findReport(UUID exerciseId) {

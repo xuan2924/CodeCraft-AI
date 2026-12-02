@@ -29,9 +29,28 @@ var (
 
 const (
 	MaxWorkspaceFiles = 2000
+	MaxWorkspaceDirs  = 500
 	MaxWorkspaceBytes = 64 * 1024 * 1024
 	MaxSingleFileSize = 2 * 1024 * 1024
 )
+
+// Limits defines per-workspace O(1) capacity boundaries enforced on writes.
+type Limits struct {
+	MaxFiles      int
+	MaxDirs       int
+	MaxBytes      int64
+	MaxSingleFile int64
+}
+
+// DefaultLimits returns the default workspace capacity limits.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxFiles:      MaxWorkspaceFiles,
+		MaxDirs:       MaxWorkspaceDirs,
+		MaxBytes:      MaxWorkspaceBytes,
+		MaxSingleFile: MaxSingleFileSize,
+	}
+}
 
 type ProblemSpec struct {
 	ID            string   `json:"id"`
@@ -39,11 +58,15 @@ type ProblemSpec struct {
 	Language      string   `json:"language"`
 	EditableRoots []string `json:"editableRoots"`
 	Runtime       struct {
-		CPUs           int `json:"cpus"`
-		MemoryMiB      int `json:"memoryMiB"`
-		PIDs           int `json:"pids"`
-		TimeoutSeconds int `json:"timeoutSeconds"`
+		CPUs           float64 `json:"cpus"`
+		MemoryMiB      int     `json:"memoryMiB"`
+		PIDs           int     `json:"pids"`
+		TimeoutSeconds int     `json:"timeoutSeconds"`
 	} `json:"runtime"`
+}
+
+type workspaceMeta struct {
+	ProblemID string `json:"problemId"`
 }
 
 type FileChange struct {
@@ -74,7 +97,9 @@ type state struct {
 	revision      uint64
 	fenceEpoch    uint64
 	fileCount     int
+	dirCount      int
 	totalBytes    int64
+	dirs          map[string]struct{}
 	fileSizes     map[string]int64
 	fileHashes    map[string]string
 }
@@ -85,6 +110,7 @@ type Manager struct {
 	git         *GitWorker
 
 	mu       sync.RWMutex
+	limits   Limits
 	states   map[string]*state
 	problems map[string]ProblemSpec
 }
@@ -93,10 +119,14 @@ func NewManager(dataDir, problemsDir string) (*Manager, error) {
 	if err := os.MkdirAll(filepath.Join(dataDir, "workspaces"), 0o750); err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "meta"), 0o750); err != nil {
+		return nil, err
+	}
 	m := &Manager{
 		dataDir:     dataDir,
 		problemsDir: problemsDir,
 		git:         NewGitWorker(),
+		limits:      DefaultLimits(),
 		states:      make(map[string]*state),
 		problems:    make(map[string]ProblemSpec),
 	}
@@ -104,6 +134,33 @@ func NewManager(dataDir, problemsDir string) (*Manager, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// SetLimits updates capacity limits used for subsequent workspace operations.
+func (m *Manager) SetLimits(l Limits) {
+	def := DefaultLimits()
+	if l.MaxFiles <= 0 {
+		l.MaxFiles = def.MaxFiles
+	}
+	if l.MaxDirs <= 0 {
+		l.MaxDirs = def.MaxDirs
+	}
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = def.MaxBytes
+	}
+	if l.MaxSingleFile <= 0 {
+		l.MaxSingleFile = def.MaxSingleFile
+	}
+	m.mu.Lock()
+	m.limits = l
+	m.mu.Unlock()
+}
+
+func (m *Manager) currentLimits() Limits {
+	m.mu.RLock()
+	l := m.limits
+	m.mu.RUnlock()
+	return l
 }
 
 func (m *Manager) Close() {
@@ -193,12 +250,16 @@ func (m *Manager) Create(exerciseID, problemID string) (*Snapshot, error) {
 	if err := initGitRepo(wsDir); err != nil {
 		return nil, err
 	}
+	if err := m.writeMeta(exerciseID, spec.ID); err != nil {
+		return nil, err
+	}
 
 	st := &state{
 		problemID:     problemID,
 		editableRoots: append([]string(nil), spec.EditableRoots...),
 		revision:      1,
 		fenceEpoch:    0,
+		dirs:          make(map[string]struct{}),
 		fileSizes:     make(map[string]int64),
 		fileHashes:    make(map[string]string),
 	}
@@ -222,6 +283,9 @@ func (m *Manager) Delete(exerciseID string) error {
 	wsDir, err := m.WorkspaceDir(exerciseID)
 	if err != nil {
 		return err
+	}
+	if err := os.Remove(m.metaPath(exerciseID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove workspace metadata: %w", err)
 	}
 	return os.RemoveAll(wsDir)
 }
@@ -258,14 +322,18 @@ func (m *Manager) ReadFile(exerciseID, relPath string) (string, string, uint64, 
 	}
 	defer root.Close()
 
+	if err := checkNoSymlinkPath(root, clean, true); err != nil {
+		return "", "", 0, err
+	}
 	info, err := root.Lstat(clean)
 	if err != nil {
 		return "", "", 0, ErrNotFound
 	}
-	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+	if isLinkMode(info.Mode()) || info.IsDir() {
 		return "", "", 0, ErrInvalidPath
 	}
-	if info.Size() > MaxSingleFileSize {
+	lim := m.currentLimits()
+	if info.Size() > lim.MaxSingleFile {
 		return "", "", 0, ErrCapacityExceeded
 	}
 	data, err := root.ReadFile(clean)
@@ -295,7 +363,10 @@ func (m *Manager) ReadCandidateSources(exerciseID string) (map[string][]byte, ui
 
 	files := make(map[string][]byte)
 	for rel := range st.fileHashes {
-		if !strings.HasSuffix(rel, ".java") || !strings.HasPrefix(rel, "src/main/java/") {
+		if !isInsideEditableRoots(rel, st.editableRoots) {
+			continue
+		}
+		if err := checkNoSymlinkPath(root, rel, true); err != nil {
 			continue
 		}
 		data, err := root.ReadFile(rel)
@@ -328,14 +399,24 @@ func (m *Manager) ApplyBatch(
 	if err := checkFenceLocked(st, fenceEpoch); err != nil {
 		return nil, false, err
 	}
-	if expectedRev > 0 && st.revision != expectedRev {
+	if expectedRev == 0 || st.revision != expectedRev {
 		return nil, false, fmt.Errorf("%w: expected %d, actual %d", ErrRevisionConflict, expectedRev, st.revision)
 	}
 
-	// Pre-validate every change & O(1) capacity caps before touching disk
+	root, err := os.OpenRoot(wsDir)
+	if err != nil {
+		return nil, false, ErrNotFound
+	}
+	defer root.Close()
+
+	// Pre-validate every change (including intermediate symlinks) & O(1) capacity caps before touching disk
+	lim := m.currentLimits()
 	nextCount := st.fileCount
+	nextDirs := st.dirCount
 	nextBytes := st.totalBytes
 	seenSizes := make(map[string]int64)
+	addedDirs := make(map[string]struct{})
+	onlyDeletes := true
 	for _, c := range changes {
 		clean, err := sanitizeRelPath(c.Path)
 		if err != nil {
@@ -343,6 +424,9 @@ func (m *Manager) ApplyBatch(
 		}
 		if !isInsideEditableRoots(clean, st.editableRoots) {
 			return nil, false, fmt.Errorf("%w: %s", ErrNotEditable, clean)
+		}
+		if err := checkNoSymlinkPath(root, clean, false); err != nil {
+			return nil, false, err
 		}
 		kind := strings.ToUpper(strings.TrimSpace(c.Kind))
 		oldSize, existed := st.fileSizes[clean]
@@ -358,9 +442,10 @@ func (m *Manager) ApplyBatch(
 			}
 			continue
 		}
+		onlyDeletes = false
 		sz := int64(len(c.Content))
-		if sz > MaxSingleFileSize {
-			return nil, false, fmt.Errorf("%w: %s exceeds %d bytes", ErrCapacityExceeded, clean, MaxSingleFileSize)
+		if sz > lim.MaxSingleFile {
+			return nil, false, fmt.Errorf("%w: %s exceeds %d bytes", ErrCapacityExceeded, clean, lim.MaxSingleFile)
 		}
 		if existed {
 			nextBytes += sz - oldSize
@@ -368,23 +453,40 @@ func (m *Manager) ApplyBatch(
 			nextCount++
 			nextBytes += sz
 		}
+		if dir := path.Dir(clean); dir != "." {
+			for _, d := range dirPrefixes(dir) {
+				if _, ok := st.dirs[d]; ok {
+					continue
+				}
+				if _, ok := addedDirs[d]; ok {
+					continue
+				}
+				addedDirs[d] = struct{}{}
+				nextDirs++
+			}
+		}
 		seenSizes[clean] = sz
 	}
-	if nextCount > MaxWorkspaceFiles || nextBytes > MaxWorkspaceBytes {
-		return nil, false, ErrCapacityExceeded
+	if !onlyDeletes {
+		if nextCount > lim.MaxFiles {
+			return nil, false, fmt.Errorf("%w: file count %d exceeds limit %d", ErrCapacityExceeded, nextCount, lim.MaxFiles)
+		}
+		if nextDirs > lim.MaxDirs {
+			return nil, false, fmt.Errorf("%w: directory count %d exceeds limit %d", ErrCapacityExceeded, nextDirs, lim.MaxDirs)
+		}
+		if nextBytes > lim.MaxBytes {
+			return nil, false, fmt.Errorf("%w: total bytes %d exceeds limit %d", ErrCapacityExceeded, nextBytes, lim.MaxBytes)
+		}
 	}
-
-	root, err := os.OpenRoot(wsDir)
-	if err != nil {
-		return nil, false, ErrNotFound
-	}
-	defer root.Close()
 
 	changed := false
 	for _, c := range changes {
 		clean, _ := sanitizeRelPath(c.Path)
 		kind := strings.ToUpper(strings.TrimSpace(c.Kind))
 		if kind == "DELETE" {
+			if err := checkNoSymlinkPath(root, clean, false); err != nil {
+				return nil, false, err
+			}
 			if _, exists := st.fileSizes[clean]; !exists {
 				continue
 			}
@@ -404,13 +506,17 @@ func (m *Manager) ApplyBatch(
 			continue
 		}
 		if dir := path.Dir(clean); dir != "." {
-			if err := mkdirAllRoot(root, dir); err != nil {
+			if err := mkdirAllRoot(root, dir, func(created string) {
+				if _, ok := st.dirs[created]; !ok {
+					st.dirs[created] = struct{}{}
+					st.dirCount = len(st.dirs)
+				}
+			}); err != nil {
 				return nil, false, err
 			}
 		}
-		// Reject symlink targets explicitly
-		if info, err := root.Lstat(clean); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, false, ErrInvalidPath
+		if err := checkNoSymlinkPath(root, clean, false); err != nil {
+			return nil, false, err
 		}
 		if err := atomicWriteRoot(root, clean, data); err != nil {
 			return nil, false, err
@@ -535,6 +641,9 @@ func (m *Manager) Grep(exerciseID, pattern, pathPrefix string, isRegex bool, con
 	var out []string
 	truncated := false
 	for _, rel := range paths {
+		if err := checkNoSymlinkPath(root, rel, true); err != nil {
+			continue
+		}
 		data, err := root.ReadFile(rel)
 		if err != nil {
 			continue
@@ -643,7 +752,7 @@ func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uin
 	if err := checkFenceLocked(st, fenceEpoch); err != nil {
 		return nil, false, err
 	}
-	if expectedRev > 0 && st.revision != expectedRev {
+	if expectedRev == 0 || st.revision != expectedRev {
 		return nil, false, fmt.Errorf("%w: expected %d, actual %d", ErrRevisionConflict, expectedRev, st.revision)
 	}
 	target := commitHash
@@ -681,9 +790,19 @@ func (m *Manager) getOrLoadState(exerciseID string) (*state, error) {
 	if _, err := os.Stat(wsDir); err != nil {
 		return nil, ErrNotFound
 	}
+	problemID := ""
+	editableRoots := []string{"src/main/java", "src/test/java"}
+	if meta, err := m.readMeta(exerciseID); err == nil && meta.ProblemID != "" {
+		problemID = meta.ProblemID
+		if spec, ok := m.Problem(meta.ProblemID); ok && len(spec.EditableRoots) > 0 {
+			editableRoots = append([]string(nil), spec.EditableRoots...)
+		}
+	}
 	reloaded := &state{
-		editableRoots: []string{"src/main/java", "src/test/java"},
+		problemID:     problemID,
+		editableRoots: editableRoots,
 		revision:      1,
+		dirs:          make(map[string]struct{}),
 		fileSizes:     make(map[string]int64),
 		fileHashes:    make(map[string]string),
 	}
@@ -700,6 +819,33 @@ func (m *Manager) getOrLoadState(exerciseID string) (*state, error) {
 	return reloaded, nil
 }
 
+func (m *Manager) metaPath(exerciseID string) string {
+	return filepath.Join(m.dataDir, "meta", exerciseID+".json")
+}
+
+func (m *Manager) writeMeta(exerciseID, problemID string) error {
+	raw, err := json.Marshal(workspaceMeta{ProblemID: problemID})
+	if err != nil {
+		return fmt.Errorf("marshal workspace metadata: %w", err)
+	}
+	if err := os.WriteFile(m.metaPath(exerciseID), raw, 0o640); err != nil {
+		return fmt.Errorf("write workspace metadata: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) readMeta(exerciseID string) (workspaceMeta, error) {
+	raw, err := os.ReadFile(m.metaPath(exerciseID))
+	if err != nil {
+		return workspaceMeta{}, err
+	}
+	var meta workspaceMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return workspaceMeta{}, fmt.Errorf("parse workspace metadata: %w", err)
+	}
+	return meta, nil
+}
+
 func checkFenceLocked(st *state, fenceEpoch uint64) error {
 	if fenceEpoch == 0 {
 		return nil
@@ -714,6 +860,7 @@ func checkFenceLocked(st *state, fenceEpoch uint64) error {
 }
 
 func scanWorkspaceLocked(wsDir string, st *state) error {
+	dirs := make(map[string]struct{})
 	sizes := make(map[string]int64)
 	hashes := make(map[string]string)
 	var totalBytes int64
@@ -725,13 +872,23 @@ func scanWorkspaceLocked(wsDir string, st *state) error {
 			return nil
 		}
 		name := d.Name()
-		if d.IsDir() {
-			if name == ".git" || name == "target" || name == ".idea" || name == "node_modules" {
+		if isLinkMode(d.Type()) {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if d.IsDir() {
+			if name == ".git" || name == "target" || name == ".idea" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			rel, relErr := filepath.Rel(wsDir, p)
+			if relErr == nil {
+				rel = filepath.ToSlash(rel)
+				if !isForbiddenRel(rel) {
+					dirs[rel] = struct{}{}
+				}
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(wsDir, p)
@@ -758,6 +915,8 @@ func scanWorkspaceLocked(wsDir string, st *state) error {
 	if err != nil {
 		return err
 	}
+	st.dirs = dirs
+	st.dirCount = len(dirs)
 	st.fileSizes = sizes
 	st.fileHashes = hashes
 	st.fileCount = len(sizes)
@@ -801,7 +960,51 @@ func sanitizeRelPath(raw string) (string, error) {
 }
 
 func isForbiddenRel(rel string) bool {
-	return rel == ".git" || strings.HasPrefix(rel, ".git/") || strings.Contains(rel, "/.git/")
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == ".git" {
+			return true
+		}
+	}
+	return false
+}
+
+func isLinkMode(mode fs.FileMode) bool {
+	return mode&(os.ModeSymlink|fs.ModeIrregular) != 0
+}
+
+// checkNoSymlinkPath validates every path component inside root with Lstat so neither
+// intermediate directory symlinks/junctions nor final symlink targets can escape editableRoots.
+func checkNoSymlinkPath(root *os.Root, clean string, requireExist bool) error {
+	parts := strings.Split(clean, "/")
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		isLast := i == len(parts)-1
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if requireExist {
+					return ErrNotFound
+				}
+				return nil
+			}
+			return ErrInvalidPath
+		}
+		if isLinkMode(info.Mode()) {
+			return ErrInvalidPath
+		}
+		if !isLast && !info.IsDir() {
+			return ErrInvalidPath
+		}
+		if isLast && info.IsDir() {
+			return ErrInvalidPath
+		}
+	}
+	return nil
 }
 
 func isInsideEditableRoots(rel string, roots []string) bool {
@@ -814,8 +1017,9 @@ func isInsideEditableRoots(rel string, roots []string) bool {
 	return false
 }
 
-func mkdirAllRoot(root *os.Root, dir string) error {
+func dirPrefixes(dir string) []string {
 	parts := strings.Split(dir, "/")
+	out := make([]string, 0, len(parts))
 	cur := ""
 	for _, p := range parts {
 		if p == "" || p == "." {
@@ -826,10 +1030,31 @@ func mkdirAllRoot(root *os.Root, dir string) error {
 		} else {
 			cur = cur + "/" + p
 		}
-		if err := root.Mkdir(cur, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
-			if info, statErr := root.Stat(cur); statErr != nil || !info.IsDir() {
-				return err
+		out = append(out, cur)
+	}
+	return out
+}
+
+func mkdirAllRoot(root *os.Root, dir string, onCreate func(string)) error {
+	for _, cur := range dirPrefixes(dir) {
+		info, err := root.Lstat(cur)
+		if err == nil {
+			if isLinkMode(info.Mode()) || !info.IsDir() {
+				return ErrInvalidPath
 			}
+			if onCreate != nil {
+				onCreate(cur)
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return ErrInvalidPath
+		}
+		if err := root.Mkdir(cur, 0o750); err != nil {
+			return err
+		}
+		if onCreate != nil {
+			onCreate(cur)
 		}
 	}
 	return nil
@@ -837,6 +1062,9 @@ func mkdirAllRoot(root *os.Root, dir string) error {
 
 func atomicWriteRoot(root *os.Root, rel string, data []byte) error {
 	tmp := rel + ".cc_tmp"
+	if info, err := root.Lstat(tmp); err == nil && (isLinkMode(info.Mode()) || info.IsDir()) {
+		return ErrInvalidPath
+	}
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
 		return err

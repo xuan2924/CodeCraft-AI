@@ -3,6 +3,7 @@ package ai.codecraft.model;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.exercise.ExerciseService;
 import ai.codecraft.model.ModelDtos.ModelProtocol;
 import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.redis.RedisStateService;
@@ -21,6 +22,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -31,12 +33,13 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Zero-key high-speed Host LLM Proxy for sandbox dev containers.
  * Containers hold only a short-lived HMAC token; real API keys never enter Docker.
- * Uses shared HTTP/2 pool, O(1) Redis Token Bucket rate limiting, and zero-copy streaming passthrough.
+ * Enforces Go-bridge exercise binding + ACTIVE exercise check, 32MB body cap,
+ * O(1) Redis Token Bucket rate limiting, and usage logging on all success/failure paths.
  */
 @RestController
 public class LlmProxyController {
+    public static final int MAX_BODY_BYTES = 32 * 1024 * 1024;
     private static final Logger LOG = LoggerFactory.getLogger(LlmProxyController.class);
-    private static final int MAX_BODY_BYTES = 16 * 1024 * 1024;
     private static final int USAGE_SNIFF_LIMIT = 64 * 1024;
     private static final Set<String> PASS_RESPONSE_HEADERS = Set.of(
         "content-type", "cache-control", "x-request-id", "openai-processing-ms", "anthropic-ratelimit-requests-remaining"
@@ -44,16 +47,19 @@ public class LlmProxyController {
 
     private final ProxyTokenService tokenService;
     private final ModelConfigService configService;
+    private final ExerciseService exerciseService;
     private final RedisStateService redis;
     private final SsrfGuard ssrfGuard;
     private final HttpClient sharedHttpClient;
     private final ObjectMapper mapper;
     private final ExecutorService virtualExecutor;
     private final Duration readTimeout;
+    private final String rpcKey;
 
     public LlmProxyController(
         ProxyTokenService tokenService,
         ModelConfigService configService,
+        ExerciseService exerciseService,
         RedisStateService redis,
         SsrfGuard ssrfGuard,
         HttpClient sharedHttpClient,
@@ -63,6 +69,7 @@ public class LlmProxyController {
     ) {
         this.tokenService = tokenService;
         this.configService = configService;
+        this.exerciseService = exerciseService;
         this.redis = redis;
         this.ssrfGuard = ssrfGuard;
         this.sharedHttpClient = sharedHttpClient;
@@ -71,73 +78,131 @@ public class LlmProxyController {
         this.readTimeout = properties.llm() != null && properties.llm().readTimeout() != null
             ? properties.llm().readTimeout()
             : Duration.ofSeconds(120);
+        this.rpcKey = properties.sandbox() != null && properties.sandbox().rpcKey() != null
+            ? properties.sandbox().rpcKey()
+            : "";
     }
 
     @RequestMapping("/internal/llm-proxy/**")
     public void forward(HttpServletRequest req, HttpServletResponse res) throws IOException {
         String token = extractProxyToken(req);
         ProxyTokenService.Claims claims = tokenService.verify(token);
-        redis.checkRateLimit("llm-proxy", claims.userId().toString(), 60, 1.0);
-
-        ModelTarget target = configService.resolvePersonal(claims.userId(), claims.modelConfigId());
-        URI baseUri = ssrfGuard.validateBaseUrl(target.baseUrl());
-        URI upstreamUri = buildUpstreamUri(baseUri, req.getRequestURI(), req.getQueryString());
-
-        byte[] body = readBoundedBody(req);
-        HttpRequest.Builder upstreamReq = HttpRequest.newBuilder(upstreamUri)
-            .timeout(readTimeout)
-            .method(req.getMethod(), body.length == 0
-                ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofByteArray(body));
-
-        String contentType = req.getContentType();
-        upstreamReq.header("Content-Type", contentType == null || contentType.isBlank() ? "application/json" : contentType);
-        String accept = req.getHeader("Accept");
-        if (accept != null && !accept.isBlank()) {
-            upstreamReq.header("Accept", accept);
-        }
-        if (target.protocol() == ModelProtocol.ANTHROPIC) {
-            upstreamReq.header("x-api-key", target.apiKey());
-            String ver = req.getHeader("anthropic-version");
-            upstreamReq.header("anthropic-version", ver == null || ver.isBlank() ? "2023-06-01" : ver);
-        } else {
-            upstreamReq.header("Authorization", "Bearer " + target.apiKey());
-        }
+        verifyExerciseBindingAndActive(req, claims);
 
         long startNanos = System.nanoTime();
-        int statusCode = 502;
+        ModelTarget target = null;
+        String usageStatus = null;
         ByteArrayOutputStream tailCapture = new ByteArrayOutputStream();
         try {
+            redis.checkRateLimit("llm-proxy", claims.userId().toString(), 60, 1.0);
+            target = configService.resolvePersonal(claims.userId(), claims.modelConfigId());
+            URI baseUri = ssrfGuard.validateBaseUrl(target.baseUrl());
+            URI upstreamUri = buildUpstreamUri(baseUri, req.getRequestURI(), req.getQueryString());
+
+            byte[] body = readBoundedBody(req);
+            HttpRequest.Builder upstreamReq = HttpRequest.newBuilder(upstreamUri)
+                .timeout(readTimeout)
+                .method(req.getMethod(), body.length == 0
+                    ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofByteArray(body));
+
+            String contentType = req.getContentType();
+            upstreamReq.header("Content-Type", contentType == null || contentType.isBlank() ? "application/json" : contentType);
+            String accept = req.getHeader("Accept");
+            if (accept != null && !accept.isBlank()) {
+                upstreamReq.header("Accept", accept);
+            }
+            if (target.protocol() == ModelProtocol.ANTHROPIC) {
+                upstreamReq.header("x-api-key", target.apiKey());
+                String ver = req.getHeader("anthropic-version");
+                upstreamReq.header("anthropic-version", ver == null || ver.isBlank() ? "2023-06-01" : ver);
+            } else {
+                upstreamReq.header("Authorization", "Bearer " + target.apiKey());
+            }
+
             HttpResponse<InputStream> upstreamRes = sharedHttpClient.send(
                 upstreamReq.build(), HttpResponse.BodyHandlers.ofInputStream());
-            statusCode = upstreamRes.statusCode();
+            int statusCode = upstreamRes.statusCode();
             res.setStatus(statusCode);
             upstreamRes.headers().map().forEach((name, values) -> {
                 if (PASS_RESPONSE_HEADERS.contains(name.toLowerCase()) && !values.isEmpty()) {
                     res.setHeader(name, values.getFirst());
                 }
             });
+            boolean streamingStarted = false;
             try (InputStream in = upstreamRes.body(); OutputStream out = res.getOutputStream()) {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) != -1) {
+                    streamingStarted = true;
                     out.write(buf, 0, n);
                     out.flush();
                     appendTail(tailCapture, buf, n);
                 }
+                usageStatus = statusCode >= 200 && statusCode < 300 ? "OK" : "HTTP_" + statusCode;
+            } catch (IOException ex) {
+                usageStatus = "STREAM_ERROR";
+                LOG.warn("LLM proxy stream failed for {}: {}", target.modelId(), ex.getMessage());
+                if (!streamingStarted && !res.isCommitted()) {
+                    throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Upstream LLM proxy stream failed");
+                }
             }
+        } catch (BusinessException ex) {
+            if (usageStatus == null) {
+                usageStatus = ex.errorCode().code();
+            }
+            throw ex;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            statusCode = 499;
-            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Proxy request interrupted");
+            if (usageStatus == null) {
+                usageStatus = "INTERRUPTED";
+            }
+            if (!res.isCommitted()) {
+                throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Proxy request interrupted");
+            }
         } catch (Exception ex) {
-            LOG.warn("LLM proxy upstream failure for {}: {}", target.modelId(), ex.getMessage());
-            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Upstream LLM proxy request failed");
+            if (usageStatus == null) {
+                usageStatus = "UPSTREAM_ERROR";
+            }
+            String modelName = target != null ? target.modelId() : "unknown";
+            LOG.warn("LLM proxy upstream failure for {}: {}", modelName, ex.getMessage());
+            if (!res.isCommitted()) {
+                throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Upstream LLM proxy request failed");
+            }
         } finally {
             long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-            int finalStatus = statusCode;
+            ModelTarget recordedTarget = target;
+            String finalStatus = usageStatus != null ? usageStatus : "ERROR";
             byte[] captured = tailCapture.toByteArray();
-            virtualExecutor.execute(() -> recordProxyUsage(claims, target, captured, latencyMs, finalStatus));
+            try {
+                virtualExecutor.execute(() -> recordProxyUsage(claims, recordedTarget, captured, latencyMs, finalStatus));
+            } catch (Exception ex) {
+                LOG.debug("Proxy usage log scheduling skipped: {}", ex.getMessage());
+            }
+        }
+    }
+
+    private void verifyExerciseBindingAndActive(HttpServletRequest req, ProxyTokenService.Claims claims) {
+        String sourceExerciseHeader = req.getHeader(ProxyTokenService.BRIDGE_EXERCISE_HEADER);
+        if (sourceExerciseHeader == null || sourceExerciseHeader.isBlank()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Missing proxy exercise binding");
+        }
+        String bridgeSig = req.getHeader(ProxyTokenService.BRIDGE_SIGNATURE_HEADER);
+        if (!ProxyTokenService.verifyBridgeExercise(sourceExerciseHeader, bridgeSig, rpcKey)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Invalid proxy bridge signature");
+        }
+        UUID sourceExerciseId;
+        try {
+            sourceExerciseId = UUID.fromString(sourceExerciseHeader.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Invalid proxy exercise binding");
+        }
+        if (!sourceExerciseId.equals(claims.exerciseId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Proxy token cannot be used across exercises");
+        }
+        String state = exerciseService.findStateForOwner(claims.userId(), claims.exerciseId()).orElse(null);
+        if (!"ACTIVE".equals(state)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Exercise is not ACTIVE");
         }
     }
 
@@ -172,6 +237,10 @@ public class LlmProxyController {
     }
 
     private byte[] readBoundedBody(HttpServletRequest req) throws IOException {
+        long contentLength = req.getContentLengthLong();
+        if (contentLength > MAX_BODY_BYTES) {
+            throw new BusinessException(ErrorCode.PAYLOAD_TOO_LARGE, "Proxy request body exceeds 32MB");
+        }
         try (InputStream in = req.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -180,7 +249,7 @@ public class LlmProxyController {
             while ((n = in.read(buf)) != -1) {
                 total += n;
                 if (total > MAX_BODY_BYTES) {
-                    throw new BusinessException(ErrorCode.BAD_REQUEST, "Proxy request body exceeds 16MB");
+                    throw new BusinessException(ErrorCode.PAYLOAD_TOO_LARGE, "Proxy request body exceeds 32MB");
                 }
                 out.write(buf, 0, n);
             }
@@ -208,7 +277,7 @@ public class LlmProxyController {
         ModelTarget target,
         byte[] captured,
         long latencyMs,
-        int statusCode
+        String status
     ) {
         int inTok = 0;
         int outTok = 0;
@@ -234,7 +303,6 @@ public class LlmProxyController {
             // Usage extraction is best-effort for raw proxy streams
         }
         try {
-            String status = statusCode >= 200 && statusCode < 300 ? "OK" : "HTTP_" + statusCode;
             configService.recordUsage(
                 claims.userId(), claims.exerciseId(), "PROXY", target, inTok, cachedTok, outTok, latencyMs, status);
         } catch (Exception ex) {

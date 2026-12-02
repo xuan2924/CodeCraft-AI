@@ -89,7 +89,7 @@ public class ModelConfigService {
 
     public ModelTarget resolvePersonal(UUID userId, UUID configId) {
         return jdbc.sql("""
-            SELECT id, owner_user_id, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
+            SELECT id, owner_user_id, scope, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
                    context_window, max_output_tokens, thinking_mode, reasoning_effort, thinking_budget_tokens, temperature
             FROM model_configs WHERE id = ? AND scope = 'PERSONAL' AND owner_user_id = ?
             """)
@@ -101,7 +101,7 @@ public class ModelConfigService {
 
     public Optional<ModelTarget> resolveDefaultPersonal(UUID userId) {
         return jdbc.sql("""
-            SELECT id, owner_user_id, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
+            SELECT id, owner_user_id, scope, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
                    context_window, max_output_tokens, thinking_mode, reasoning_effort, thinking_budget_tokens, temperature
             FROM model_configs WHERE scope = 'PERSONAL' AND owner_user_id = ? ORDER BY created_at ASC LIMIT 1
             """)
@@ -110,42 +110,53 @@ public class ModelConfigService {
             .optional();
     }
 
-    /** Resolves PLATFORM role model; falls back to user's personal model so solo/demo use works seamlessly. */
-    public ModelTarget resolvePlatformRole(String roleBinding, UUID fallbackUserId) {
-        Optional<ModelTarget> platform = jdbc.sql("""
-            SELECT id, owner_user_id, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
+    /** Resolves PLATFORM role model strictly; never falls back to a candidate's personal API key. */
+    public ModelTarget resolvePlatformRole(String roleBinding) {
+        return jdbc.sql("""
+            SELECT id, owner_user_id, scope, name, preset, protocol, base_url, model_id, api_key_ciphertext, api_key_iv,
                    context_window, max_output_tokens, thinking_mode, reasoning_effort, thinking_budget_tokens, temperature
             FROM model_configs WHERE scope = 'PLATFORM' AND role_binding = ?
             """)
             .param(roleBinding)
             .query(this::mapTarget)
-            .optional();
-        if (platform.isPresent()) {
-            return platform.get();
-        }
-        return resolveDefaultPersonal(fallbackUserId)
+            .optional()
             .orElseThrow(() -> new BusinessException(ErrorCode.MODEL_UNAVAILABLE,
-                "No model configured for " + roleBinding + " and user has no personal model"));
+                "Platform model not configured for role: " + roleBinding));
     }
 
     public void recordUsage(UUID userId, UUID exerciseId, String source, ModelTarget target,
                             int inTok, int cachedTok, int outTok, long latencyMs, String status) {
+        String usageScope = resolveUsageScope(source, target);
+        UUID configId = target == null ? null : target.configId();
+        String modelId = target != null && target.modelId() != null ? target.modelId() : "unknown";
+        String protocol = target != null && target.protocol() != null ? target.protocol().name() : "UNKNOWN";
         jdbc.sql("""
             INSERT INTO llm_usage_logs
-              (id, user_id, exercise_id, source, model_id, protocol, input_tokens, cached_tokens, output_tokens, latency_ms, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (id, user_id, exercise_id, model_config_id, scope, source, model_id, protocol,
+               input_tokens, cached_tokens, output_tokens, latency_ms, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
-            .params(UUID.randomUUID(), userId, exerciseId, source, target.modelId(), target.protocol().name(),
+            .params(UUID.randomUUID(), userId, exerciseId, configId, usageScope, source, modelId, protocol,
                 Math.max(0, inTok), Math.max(0, cachedTok), Math.max(0, outTok), Math.max(0L, latencyMs), status)
             .update();
     }
 
     public UsageSummary usageSummary(UUID userId, UUID exerciseId) {
         String sql = exerciseId == null
-            ? "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE user_id = ?"
-            : "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE user_id = ? AND exercise_id = ?";
+            ? "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE user_id = ? AND scope = 'PERSONAL'"
+            : "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE user_id = ? AND scope = 'PERSONAL' AND exercise_id = ?";
         var spec = jdbc.sql(sql);
         spec = exerciseId == null ? spec.param(userId) : spec.params(userId, exerciseId);
+        return spec.query((rs, i) -> new UsageSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4))).single();
+    }
+
+    public UsageSummary platformUsageSummary(UserSession admin, UUID modelConfigId) {
+        AuthService.requireAdmin(admin);
+        String sql = modelConfigId == null
+            ? "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE scope = 'PLATFORM'"
+            : "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(cached_tokens),0), coalesce(sum(output_tokens),0) FROM llm_usage_logs WHERE scope = 'PLATFORM' AND model_config_id = ?";
+        var spec = jdbc.sql(sql);
+        spec = modelConfigId == null ? spec : spec.param(modelConfigId);
         return spec.query((rs, i) -> new UsageSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4))).single();
     }
 
@@ -286,6 +297,7 @@ public class ModelConfigService {
         return new ModelTarget(
             id,
             ownerId,
+            rs.getString("scope"),
             rs.getString("name"),
             rs.getString("preset"),
             ModelProtocol.valueOf(rs.getString("protocol")),
@@ -299,6 +311,16 @@ public class ModelConfigService {
             (Integer) rs.getObject("thinking_budget_tokens"),
             (Double) rs.getObject("temperature")
         );
+    }
+
+    private static String resolveUsageScope(String source, ModelTarget target) {
+        if ("INTERVIEWER".equalsIgnoreCase(source) || "EVALUATOR".equalsIgnoreCase(source)) {
+            return "PLATFORM";
+        }
+        if (target != null && target.isPlatform()) {
+            return "PLATFORM";
+        }
+        return "PERSONAL";
     }
 
     private static String aadFor(UUID ownerId, UUID configId) {
