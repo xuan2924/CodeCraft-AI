@@ -28,5 +28,5 @@
 - `SandboxRouter` 移除 `resolveChannel()` 的 `getFirst()` 回退、为多节点无 `nodeId@` 前缀分配唯一 `default-N`、拒绝重复显式 `nodeId` 并在构造失败时关闭已建 Channel、`HeaderInterceptor.toString()` 脱敏 `rpcKey`；`SandboxGateway` 在 gRPC 异常中透传 `nodeId`。
 - `ProblemCatalog.reload()` 改为不可变快照原子替换（`volatile Map` + `Collections.unmodifiableMap(LinkedHashMap)`）。
 - 验证：
-  - 替身/确定性单测：`Push-Location backend\server; mvn test; Pop-Location`（0 Checkstyle 违规；54/54 通过，含 `ExerciseTxRouterAndStateMachineTest` 4/4、`ExerciseMaxUnfinishedTest` 1/1、`ExerciseLaunchTestInvariantsTest` 1/1）；`Push-Location frontend; npm run typecheck; npm run lint; npm run test:unit; Pop-Location`（通过，3 个测试文件 10/10）。
+  - 替身/确定性单测：`Push-Location backend\server; mvn test; Pop-Location`（0 Checkstyle 违规；77/77 通过，含 `ExerciseTxRouterAndStateMachineTest` 4/4、`ExerciseMaxUnfinishedTest` 1/1、`ExerciseLaunchTestInvariantsTest` 1/1、`TerminalControlKickTest` 2/2）；`Push-Location frontend; npm run typecheck; npm run lint; npm run test:unit; Pop-Location`（通过，4 个测试文件 13/13）。
   - 真实 Docker 测试：`mvn test` 内 `SchemaCascadeIntegrationTest` 6/6 在真实 PostgreSQL 17 容器（Flyway V1）下通过（含 `max-unfinished=1` 并发创建互斥验证）。
