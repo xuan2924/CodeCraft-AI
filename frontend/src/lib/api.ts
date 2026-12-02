@@ -138,8 +138,8 @@ export const exerciseApi = {
     request<ExerciseItem>(`/api/exercises/${id}/advance-challenge`, { method: 'POST', controlToken }),
   end: (id: string, controlToken: string) =>
     request<ExerciseItem>(`/api/exercises/${id}/end`, { method: 'POST', controlToken }),
-  readFile: (id: string, path: string) =>
-    request<FileContent>(`/api/exercises/${id}/files/read?path=${encodeURIComponent(path)}`),
+  readFile: (id: string, path: string, signal?: AbortSignal) =>
+    request<FileContent>(`/api/exercises/${id}/files/read?path=${encodeURIComponent(path)}`, { signal }),
   saveFile: (id: string, controlToken: string, path: string, content: string, expectedRevision: number) =>
     request<FileTree>(`/api/exercises/${id}/files/save`, {
       method: 'PUT',
@@ -179,8 +179,8 @@ export const exerciseApi = {
 };
 
 export const copilotApi = {
-  listConversations: (exerciseId: string) =>
-    request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`),
+  listConversations: (exerciseId: string, signal?: AbortSignal) =>
+    request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`, { signal }),
   createConversation: (exerciseId: string, controlToken: string, title?: string) =>
     request<CopilotConversation>(`/api/exercises/${exerciseId}/copilot/conversations`, {
       method: 'POST',
@@ -232,8 +232,8 @@ export const copilotApi = {
 };
 
 export const aiApi = {
-  listInterviewer: (exerciseId: string) =>
-    request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`),
+  listInterviewer: (exerciseId: string, signal?: AbortSignal) =>
+    request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`, { signal }),
   askInterviewer: (
     exerciseId: string,
     controlToken: string,
@@ -246,8 +246,8 @@ export const aiApi = {
       controlToken,
       body: { mode, content, hintLevel },
     }),
-  getReport: (exerciseId: string) =>
-    request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`),
+  getReport: (exerciseId: string, signal?: AbortSignal) =>
+    request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`, { signal }),
   retryReport: (exerciseId: string, controlToken: string) =>
     request<EvaluationReport>(`/api/exercises/${exerciseId}/report/retry`, { method: 'POST', controlToken }),
 };

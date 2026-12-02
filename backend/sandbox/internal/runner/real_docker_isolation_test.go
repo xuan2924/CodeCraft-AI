@@ -34,7 +34,7 @@ func TestRealDockerDevContainerGitIsolationAndInternalNetwork(t *testing.T) {
 	defer mgr.Close()
 
 	const exerciseID = "ex24"
-	if _, err := mgr.Create(exerciseID, "cart-total"); err != nil {
+	if _, err := mgr.Create(context.Background(), exerciseID, "cart-total"); err != nil {
 		t.Fatalf("Create workspace: %v", err)
 	}
 	wsDir, err := mgr.WorkspaceDir(exerciseID)

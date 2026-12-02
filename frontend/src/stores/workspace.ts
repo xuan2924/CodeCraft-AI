@@ -15,6 +15,107 @@ import type {
 } from '@/lib/types';
 import type { SseStatus } from '@/lib/sse';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every(isString);
+}
+
+function isTestRunItem(value: unknown): value is TestRunItem {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    (value.target === 'BASE' || value.target === 'CHALLENGE') &&
+    isString(value.state) &&
+    isFiniteNumber(value.revision)
+  );
+}
+
+function isCopilotMessage(value: unknown): value is CopilotMessage {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.conversationId) &&
+    (value.role === 'USER' || value.role === 'ASSISTANT' || value.role === 'TOOL' || value.role === 'SYSTEM') &&
+    isString(value.content)
+  );
+}
+
+function isCopilotTask(value: unknown): value is CopilotTask {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.conversationId) &&
+    (value.kind === 'MAIN' || value.kind === 'SUBAGENT') &&
+    isString(value.state)
+  );
+}
+
+function isPendingApproval(value: unknown): value is PendingApproval {
+  return (
+    isRecord(value) &&
+    isString(value.approvalId) &&
+    isString(value.conversationId) &&
+    isString(value.taskId) &&
+    isString(value.toolName) &&
+    isRecord(value.args)
+  );
+}
+
+function isCopilotFollowup(value: unknown): value is CopilotFollowup {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.conversationId) &&
+    isString(value.prompt) &&
+    isString(value.state)
+  );
+}
+
+function isBtwMessage(value: unknown): value is BtwMessage {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.conversationId) &&
+    (value.role === 'USER' || value.role === 'ASSISTANT') &&
+    isString(value.content)
+  );
+}
+
+function isInterviewerMessage(value: unknown): value is InterviewerMessage {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    (value.mode === 'CLARIFY' || value.mode === 'HINT' || value.mode === 'DEFENSE') &&
+    (value.role === 'USER' || value.role === 'ASSISTANT') &&
+    isString(value.content)
+  );
+}
+
+function isEvaluationReport(value: unknown): value is EvaluationReport {
+  return (
+    isRecord(value) &&
+    isString(value.exerciseId) &&
+    isString(value.state) &&
+    isString(value.contentMarkdown) &&
+    isString(value.summaryJson)
+  );
+}
+
 export const useWorkspaceStore = defineStore('workspace', () => {
   const exerciseId = ref<string | null>(null);
   const snapshot = ref<ExerciseSnapshot | null>(null);
@@ -62,8 +163,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     );
   });
 
+  let openRequestSeq = 0;
+  let inFlightSave: Promise<boolean> | null = null;
+
   function reset(id: string) {
     exerciseId.value = id;
+    openRequestSeq++;
+    // Purge any legacy persisted control token from older builds; tokens stay memory-only.
+    sessionStorage.removeItem(`cc_ctrl_${id}`);
     snapshot.value = null;
     openFilePath.value = '';
     baseContent.value = '';
@@ -83,7 +190,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     report.value = null;
     reportStreamMarkdown.value = '';
     liveTestOutput.value = '';
-    controlToken.value = sessionStorage.getItem(`cc_ctrl_${id}`) ?? '';
+    // Control tokens are deliberately memory-only: never persisted to sessionStorage/localStorage.
+    controlToken.value = '';
   }
 
   function handleWriteError(err: unknown, fallback: string): string {
@@ -101,7 +209,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     controlGeneration.value = lease.generation;
     if (lease.status === 'ACQUIRED' && lease.token) {
       controlToken.value = lease.token;
-      sessionStorage.setItem(`cc_ctrl_${exerciseId.value}`, lease.token);
     }
   }
 
@@ -113,7 +220,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       controlGeneration.value = lease.generation;
       controlToken.value = lease.token;
       saveError.value = '';
-      sessionStorage.setItem(`cc_ctrl_${exerciseId.value}`, lease.token);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'CONTROL_HELD') {
         await acquireControl();
@@ -123,9 +229,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  async function openFile(path: string) {
-    if (!exerciseId.value) return;
-    const data = await exerciseApi.readFile(exerciseId.value, path);
+  async function openFile(path: string, signal?: AbortSignal) {
+    const id = exerciseId.value;
+    if (!id) return;
+    const seq = ++openRequestSeq;
+    const data = await exerciseApi.readFile(id, path, signal);
+    // Ignore responses that lost the race to a newer openFile call or an exercise reset.
+    if (seq !== openRequestSeq || exerciseId.value !== id) return;
     openFilePath.value = data.path;
     baseContent.value = data.content;
     draftContent.value = data.content;
@@ -137,19 +247,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
    * Preserves in-flight typing: baseContent is updated to `submitted`, NOT clobbering `draftContent`
    * if the user typed more characters while the network save was in flight.
    */
-  async function saveCurrentFile(): Promise<boolean> {
-    if (!exerciseId.value || !openFilePath.value || !isDirty.value) return true;
-    if (controlStatus.value !== 'ACQUIRED') {
-      saveError.value = '当前标签页未持有控制权，请点击接管控制权';
-      return false;
-    }
-    saving.value = true;
-    saveError.value = '';
+  async function performSave(id: string): Promise<boolean> {
     const path = openFilePath.value;
     const submitted = draftContent.value;
     const rev = snapshot.value?.files.revision ?? fileRevision.value;
+    saving.value = true;
+    saveError.value = '';
     try {
-      const tree = await exerciseApi.saveFile(exerciseId.value, controlToken.value, path, submitted, rev);
+      const tree = await exerciseApi.saveFile(id, controlToken.value, path, submitted, rev);
       if (openFilePath.value === path) {
         baseContent.value = submitted;
         fileRevision.value = tree.revision;
@@ -165,35 +270,67 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     } catch (err) {
       saveError.value = handleWriteError(err, '保存失败');
       return false;
+    }
+  }
+
+  async function saveCurrentFile(): Promise<boolean> {
+    if (!exerciseId.value || !openFilePath.value) return true;
+    // Coalesce concurrent callers onto the in-flight save, then re-save any edits typed meanwhile.
+    while (inFlightSave) {
+      const previous = await inFlightSave;
+      if (!isDirty.value) return previous;
+    }
+    const id = exerciseId.value;
+    if (!id || !openFilePath.value) return true;
+    if (!isDirty.value) return true;
+    if (controlStatus.value !== 'ACQUIRED') {
+      saveError.value = '当前标签页未持有控制权，请点击接管控制权';
+      return false;
+    }
+    const run = performSave(id);
+    inFlightSave = run;
+    try {
+      return await run;
     } finally {
-      saving.value = false;
+      if (inFlightSave === run) {
+        inFlightSave = null;
+        saving.value = false;
+      }
     }
   }
 
   async function ensureSaved(): Promise<boolean> {
-    if (!isDirty.value) return true;
+    if (!isDirty.value && !inFlightSave) return true;
     return saveCurrentFile();
   }
 
   function applySseEvent(type: string, raw: unknown) {
-    const data = (raw ?? {}) as Record<string, unknown>;
+    const data = isRecord(raw) ? raw : {};
     switch (type) {
       case 'exercise_state': {
         if (snapshot.value) {
+          const nextState = data.state;
+          const nextStage = data.stage;
           snapshot.value = {
             ...snapshot.value,
             exercise: {
               ...snapshot.value.exercise,
-              state: (data.state as 'READY' | 'ACTIVE' | 'ENDED') ?? snapshot.value.exercise.state,
-              stage: (data.stage as 'BASE' | 'CHALLENGE') ?? snapshot.value.exercise.stage,
+              state:
+                nextState === 'READY' || nextState === 'ACTIVE' || nextState === 'ENDED'
+                  ? nextState
+                  : snapshot.value.exercise.state,
+              stage:
+                nextStage === 'BASE' || nextStage === 'CHALLENGE'
+                  ? nextStage
+                  : snapshot.value.exercise.stage,
             },
-            reportState: (data.reportState as string | undefined) ?? snapshot.value.reportState,
+            reportState: isString(data.reportState) ? data.reportState : snapshot.value.reportState,
           };
         }
         break;
       }
       case 'control_changed': {
-        const gen = Number(data.generation ?? 0);
+        const gen = isFiniteNumber(data.generation) ? data.generation : 0;
         if (gen > controlGeneration.value) {
           controlStatus.value = 'STALE';
           controlGeneration.value = gen;
@@ -201,19 +338,28 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'workspace_updated': {
-        const rev = Number(data.revision ?? 0);
-        const paths = (data.paths as string[]) ?? [];
-        const hashes = (data.hashes as Record<string, string>) ?? {};
+        if (!isFiniteNumber(data.revision)) break;
+        const rev = data.revision;
         if (snapshot.value) {
           snapshot.value = {
             ...snapshot.value,
             exercise: { ...snapshot.value.exercise, revision: rev },
-            files: { ...snapshot.value.files, revision: rev, paths, hashes },
+            files: {
+              ...snapshot.value.files,
+              revision: rev,
+              paths: isStringArray(data.paths) ? data.paths : snapshot.value.files.paths,
+              hashes: isStringRecord(data.hashes) ? data.hashes : snapshot.value.files.hashes,
+            },
           };
         }
         // Reload open file only if no unsaved local edits
-        if (openFilePath.value && !isDirty.value && paths.includes(openFilePath.value)) {
-          void openFile(openFilePath.value);
+        if (
+          isStringArray(data.paths) &&
+          openFilePath.value &&
+          !isDirty.value &&
+          data.paths.includes(openFilePath.value)
+        ) {
+          void openFile(openFilePath.value).catch(() => undefined);
         }
         break;
       }
@@ -222,11 +368,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'test_output': {
-        liveTestOutput.value += String(data.chunk ?? '');
+        if (isString(data.chunk)) liveTestOutput.value += data.chunk;
         break;
       }
       case 'test_finished': {
-        const item = raw as TestRunItem;
+        if (!isTestRunItem(raw)) break;
+        const item = raw;
         if (snapshot.value) {
           const filtered = snapshot.value.recentTests.filter((t) => t.id !== item.id);
           const basePassed = snapshot.value.basePassed || (item.target === 'BASE' && item.state === 'PASSED');
@@ -239,19 +386,20 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'copilot_delta': {
-        if (data.conversationId === activeConversationId.value) {
-          copilotStreamText.value += String(data.delta ?? '');
+        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+          copilotStreamText.value += data.delta;
         }
         break;
       }
       case 'copilot_thinking': {
-        if (data.conversationId === activeConversationId.value) {
-          copilotStreamThinking.value += String(data.delta ?? '');
+        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+          copilotStreamThinking.value += data.delta;
         }
         break;
       }
       case 'copilot_message': {
-        const msg = raw as CopilotMessage;
+        if (!isCopilotMessage(raw)) break;
+        const msg = raw;
         if (copilotDetail.value && msg.conversationId === activeConversationId.value) {
           if (msg.role === 'ASSISTANT') {
             copilotStreamText.value = '';
@@ -267,7 +415,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'copilot_task': {
-        const task = raw as CopilotTask;
+        if (!isCopilotTask(raw)) break;
+        const task = raw;
         if (copilotDetail.value && task.conversationId === activeConversationId.value) {
           const rest = copilotDetail.value.tasks.filter((t) => t.id !== task.id);
           copilotDetail.value = { ...copilotDetail.value, tasks: [task, ...rest] };
@@ -278,11 +427,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'copilot_approval_required': {
-        pendingApproval.value = raw as PendingApproval;
+        if (isPendingApproval(raw)) pendingApproval.value = raw;
         break;
       }
       case 'copilot_followup_queued': {
-        const f = raw as CopilotFollowup;
+        if (!isCopilotFollowup(raw)) break;
+        const f = raw;
         if (copilotDetail.value && f.conversationId === activeConversationId.value) {
           copilotDetail.value = {
             ...copilotDetail.value,
@@ -293,7 +443,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
       case 'copilot_followup_dispatched':
       case 'copilot_followup_cancelled': {
-        const fid = String(data.followupId ?? data.id ?? '');
+        const fid = isString(data.followupId) ? data.followupId : isString(data.id) ? data.id : '';
         if (copilotDetail.value && fid) {
           copilotDetail.value = {
             ...copilotDetail.value,
@@ -304,7 +454,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
       case 'copilot_btw_message':
       case 'copilot_btw_done': {
-        const btw = raw as BtwMessage;
+        if (!isBtwMessage(raw)) break;
+        const btw = raw;
         if (type === 'copilot_btw_done') {
           btwStreamText.value = '';
           btwStreamThinking.value = '';
@@ -320,20 +471,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'copilot_btw_delta': {
-        if (data.conversationId === activeConversationId.value) {
-          btwStreamText.value += String(data.delta ?? '');
+        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+          btwStreamText.value += data.delta;
         }
         break;
       }
       case 'copilot_btw_thinking': {
-        if (data.conversationId === activeConversationId.value) {
-          btwStreamThinking.value += String(data.delta ?? '');
+        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+          btwStreamThinking.value += data.delta;
         }
         break;
       }
       case 'interviewer_message':
       case 'interviewer_done': {
-        const im = raw as InterviewerMessage;
+        if (!isInterviewerMessage(raw)) break;
+        const im = raw;
         if (type === 'interviewer_done') {
           interviewerStreamText.value = '';
         }
@@ -343,11 +495,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'interviewer_delta': {
-        interviewerStreamText.value += String(data.delta ?? '');
+        if (isString(data.delta)) interviewerStreamText.value += data.delta;
         break;
       }
       case 'report_state': {
-        const st = String(data.state ?? '');
+        if (!isString(data.state)) break;
+        const st = data.state;
         if (st === 'RUNNING') reportStreamMarkdown.value = '';
         if (snapshot.value) {
           snapshot.value = { ...snapshot.value, reportState: st };
@@ -355,11 +508,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'report_delta': {
-        reportStreamMarkdown.value += String(data.delta ?? '');
+        if (isString(data.delta)) reportStreamMarkdown.value += data.delta;
         break;
       }
       case 'report_ready': {
-        report.value = raw as EvaluationReport;
+        if (!isEvaluationReport(raw)) break;
+        report.value = raw;
         reportStreamMarkdown.value = '';
         if (snapshot.value) {
           snapshot.value = { ...snapshot.value, reportState: 'READY' };
