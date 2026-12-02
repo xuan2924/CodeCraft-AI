@@ -26,9 +26,9 @@ CURRENT 应写：
 CURRENT 不应写：
 
 - 可调默认值（超时、并发、队列、缓存、字节上限、探测间隔）；指向 `application.yml`、`AppProperties`、常量或测试
-- LOC、文件数、首屏体积、P50/P95、基准快照；只放在 evidence ledger 或 `docs/experiments/`
+- LOC、文件数、首屏体积、P50/P95、基准快照；只放在生成报告或 git 历史/tag，不写进 CURRENT
 - 迁移编号、精确类清单/行号
-- bug 修复流水账、事故复盘；移到 `docs/evolution/` 或 ADR
+- bug 修复流水账、事故复盘；移到 ADR，或新的 v3 `docs/evolution/` 复盘（票 35 新建）
 - 未实现的“以后可能/计划中”
 
 ## 文档检查

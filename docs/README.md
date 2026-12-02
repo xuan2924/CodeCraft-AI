@@ -30,7 +30,7 @@
 | CURRENT | [根 AGENTS](../AGENTS.md)、[术语表](../GLOSSARY.md)、[后端规范](../backend/AGENTS.md)、[前端规范](../frontend/AGENTS.md)、`docs/agents/*`、`docs/adr/0001`、`docs/adr/0009` | 实现依据 |
 | STALE | `docs/design/architecture.md`、`copilot-loop-and-tools.md`、`interview-evaluation.md`、`model-access-and-security.md`、`task-recovery-and-realtime.md`、`web-ide-and-toolchain.md`、`workspace-and-sandbox.md` | 票 35 重写前的 v2 设计，禁止作为依据 |
 | SUPERSEDED | `docs/adr/0002` ~ `docs/adr/0008` | 旧决策历史 |
-| HISTORICAL | `docs/evolution/01~07`、`docs/experiments/**`、`docs/verification-evidence-ledger.md` | 阶段复盘与实验证据 |
+| HISTORICAL | v2 演进/实验材料已清退（tag `archive/interview-materials-v2` 可恢复）；v3 演进复盘由票 35 新建 | 历史资料 |
 
 ## 源码怎么找
 

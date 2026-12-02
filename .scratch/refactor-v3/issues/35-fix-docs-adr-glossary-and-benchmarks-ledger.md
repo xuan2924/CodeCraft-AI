@@ -13,7 +13,7 @@
 - [ ] 7 篇 `docs/design/*.md` 从 STALE 翻为 CURRENT：去掉硬编码 LOC/体积/默认值/迁移号/精确类清单/bug 修复流水账；每条 CURRENT 声明可在 v3 代码或测试中找到依据
 - [ ] 复核 `docs/adr/0001`（accepted + v3: amended）、`0002~0008`（superseded）与 `docs/adr/0009`（JdbcClient + 物理外键边界），确保与最终代码一致
 - [ ] 新增 `docs/evolution/08-v3-refactor.md`，沉淀架构瘦身、红队审查结论与踩坑；只写叙事与取舍，不写当前契约
-- [ ] `docs/verification-evidence-ledger.md`：旧 v2 台账移入 `docs/experiments/` 作为 HISTORICAL，主文件重写为 CURRENT v3 台账；删除旧 AC 中的 `14,324 LOC`/`135.9 KB` 硬编码，改为记录可复现命令、报告路径与基线 commit
+- [ ] 新建 CURRENT `docs/verification-evidence-ledger.md`（v3 验收矩阵）与 `docs/evolution/08-v3-refactor.md`（HISTORICAL）：v2 台账/实验证据/演进复盘已清退，tag `archive/interview-materials-v2` 可恢复；不在新文件中保留 v2 附录；记录可复现命令、报告路径与基线 commit，禁止 `14,324 LOC`/`135.9 KB` 硬编码
 - [ ] `node scripts/verify.mjs --docs` 通过，输出附在 `## Comments`
 
 **Docs impact:** CURRENT update: `docs/design/*`、`docs/adr/0009`、`GLOSSARY.md`、`docs/evolution/08-*`、`docs/verification-evidence-ledger.md`

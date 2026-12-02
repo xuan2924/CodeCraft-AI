@@ -16,7 +16,7 @@
 - **CURRENT**：已按 v3 核对，可作为实现依据。本文件、`README.md`、`GLOSSARY.md`、`docs/README.md`、`docs/agents/*`、`backend/AGENTS.md`、`frontend/AGENTS.md`、`docs/adr/0001`、`docs/adr/0009` 属于此列。
 - **STALE**：已知过时，禁止作为实现依据；`docs/design/*` 全部为 STALE，等待票 35 重写。
 - **SUPERSEDED**：ADR 决策历史；`docs/adr/0002~0008` 已被 v3 取代，仅用于理解旧版取舍。
-- **HISTORICAL**：阶段复盘与实验证据；`docs/evolution/*`、`docs/experiments/*`、`docs/verification-evidence-ledger.md`，不描述现行实现。
+- **HISTORICAL**：阶段复盘与实验证据；v2 的演进复盘、实验证据与旧验证台账已清退，可由 tag `archive/interview-materials-v2` 恢复；v3 演进复盘由票 35 新建并标 HISTORICAL，不描述现行实现。
 
 规则：只信 CURRENT；不要在 STALE 文档上继续追加新事实；文档检查命令 `node scripts/verify.mjs --docs`。
 
@@ -26,7 +26,7 @@
 - 核心概念对照：[GLOSSARY.md](GLOSSARY.md)
 - 编码细则：[后端规范](backend/AGENTS.md)、[前端规范](frontend/AGENTS.md)
 - 重要架构决策：`docs/adr/`（0001、0009 为 CURRENT；0002~0008 为 SUPERSEDED）
-- 历史资料（不作为现状）：`docs/design/`（STALE）、`docs/evolution/`、`docs/experiments/`（HISTORICAL）
+- 历史资料（不作为现状）：`docs/design/`（STALE）；v2 演进/实验材料已清退，见 tag `archive/interview-materials-v2`
 
 ## 开发与交付原则
 

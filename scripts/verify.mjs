@@ -41,6 +41,14 @@ const retiredPaths = [
   'docs/interview-failure-drills.md',
   'docs/interview-mastery-map.md',
   'docs/interview-source-walkthrough.md',
+  'docs/evolution/01-foundation.md',
+  'docs/evolution/02-copilot-loop.md',
+  'docs/evolution/03-agent-experience.md',
+  'docs/evolution/04-interview-ui.md',
+  'docs/evolution/05-minimal-tools-depth.md',
+  'docs/evolution/06-cas-harness-and-golden-path.md',
+  'docs/evolution/07-execution-attribution-and-family-budget.md',
+  'docs/verification-evidence-ledger.md',
 ];
 
 const retiredBasenames = [
@@ -145,8 +153,10 @@ function runDocsChecks() {
     ...listMarkdown('docs/design'),
     ...listMarkdown('docs/evolution'),
     ...listMarkdown('docs/experiments'),
-    'docs/verification-evidence-ledger.md',
   ];
+  if (existsSync(resolve(root, 'docs/verification-evidence-ledger.md'))) {
+    statusDocs.push('docs/verification-evidence-ledger.md');
+  }
   for (const rel of statusDocs) {
     scanned.add(rel);
     const text = read(rel);
@@ -246,6 +256,10 @@ function runDocsChecks() {
   // 5. Retired interview files must be absent and unreferenced by CURRENT docs.
   for (const rel of retiredPaths) {
     if (existsSync(resolve(root, rel))) fail(rel, 1, '退役文件仍存在');
+  }
+  const experimentsDir = resolve(root, 'docs/experiments');
+  if (existsSync(experimentsDir) && readdirSync(experimentsDir).length > 0) {
+    fail('docs/experiments', 1, 'v2 实验证据已清退，不要恢复');
   }
   for (const rel of currentDocs) {
     const text = read(rel);
