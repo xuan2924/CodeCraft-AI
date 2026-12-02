@@ -89,6 +89,7 @@ class LlmProxyBindingAndLimitsTest {
         return new ModelTarget(
             MODEL_ID,
             USER_ID,
+            "PERSONAL",
             "Personal GPT",
             "OPENAI",
             ModelProtocol.OPENAI_CHAT,

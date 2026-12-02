@@ -32,8 +32,21 @@ public class AuthInterceptor implements HandlerInterceptor {
         String token = extractCookie(req, SESSION_COOKIE);
         UserSession session = authService.authenticate(token)
             .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "Authentication required"));
+        if (isAdminPath(path)) {
+            AuthService.requireAdmin(session);
+        }
         req.setAttribute(SESSION_ATTR, session);
         return true;
+    }
+
+    private static boolean isAdminPath(String path) {
+        if (path == null) {
+            return false;
+        }
+        String normalized = path.replaceAll("/{2,}", "/");
+        return normalized.equals("/api/admin")
+            || normalized.startsWith("/api/admin/")
+            || normalized.startsWith("/api/admin;");
     }
 
     public static UserSession current(HttpServletRequest req) {

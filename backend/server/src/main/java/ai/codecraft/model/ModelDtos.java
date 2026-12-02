@@ -52,6 +52,7 @@ public final class ModelDtos {
     public record ModelTarget(
         UUID configId,
         UUID ownerUserId,
+        String scope,
         String name,
         String preset,
         ModelProtocol protocol,
@@ -65,9 +66,13 @@ public final class ModelDtos {
         Integer thinkingBudgetTokens,
         Double temperature
     ) {
+        public boolean isPlatform() {
+            return "PLATFORM".equalsIgnoreCase(scope) || ownerUserId == null;
+        }
+
         @Override
         public String toString() {
-            return "ModelTarget[id=" + configId + ", model=" + modelId + ", protocol=" + protocol + "]";
+            return "ModelTarget[id=" + configId + ", scope=" + scope + ", model=" + modelId + ", protocol=" + protocol + "]";
         }
     }
 

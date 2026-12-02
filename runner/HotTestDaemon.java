@@ -49,8 +49,8 @@ public final class HotTestDaemon {
         String envCp = System.getenv("JUNIT_CP");
         this.junitClasspath = (envCp != null && !envCp.isBlank())
             ? envCp
-            : runnerDir.resolve("junit-platform-console-standalone.jar").toAbsolutePath().toString();
-        this.appCdsArchive = runnerDir.resolve("junit-appcds.jsa");
+            : runnerDir.resolve("junit-platform-console-standalone.jar").toAbsolutePath().normalize().toString();
+        this.appCdsArchive = runnerDir.resolve("junit-appcds.jsa").toAbsolutePath().normalize();
     }
 
     public static void main(String[] args) throws Exception {
@@ -224,9 +224,7 @@ public final class HotTestDaemon {
             if (Files.isRegularFile(appCdsArchive)) {
                 cmd.add("-XX:SharedArchiveFile=" + appCdsArchive.toAbsolutePath());
             }
-            String cp = outDir.toAbsolutePath() + java.io.File.pathSeparator
-                + junitClasspath + java.io.File.pathSeparator
-                + runnerDir.toAbsolutePath();
+            String cp = buildChildClasspath(outDir);
             cmd.add("-cp");
             cmd.add(cp);
             cmd.add("JunitForkRunner");
@@ -287,6 +285,17 @@ public final class HotTestDaemon {
                 deleteQuietly(workDir);
             }
         }
+    }
+
+    String buildChildClasspath(Path outDir) {
+        Path runnerJar = runnerDir.resolve("runner.jar").toAbsolutePath().normalize();
+        String runnerEntry = Files.isRegularFile(runnerJar)
+            ? runnerJar.toString()
+            : runnerDir.toAbsolutePath().normalize().toString();
+        // Keep the AppCDS dump-time classpath prefix (junit.jar + runner.jar) first so the shared archive hits.
+        return junitClasspath + java.io.File.pathSeparator
+            + runnerEntry + java.io.File.pathSeparator
+            + outDir.toAbsolutePath().normalize();
     }
 
     private static String compileErrorJson(long compileMs, List<Diagnostic<? extends JavaFileObject>> diags, Path srcDir) {

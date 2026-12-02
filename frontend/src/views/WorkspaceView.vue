@@ -23,6 +23,7 @@ import AppHeader from '@/components/AppHeader.vue';
 import ChatThread, { type UnifiedChatItem } from '@/components/ChatThread.vue';
 import MarkdownView from '@/components/MarkdownView.vue';
 import MonacoEditor from '@/components/MonacoEditor.vue';
+import ReportSummaryCard from '@/components/ReportSummaryCard.vue';
 import TerminalPane from '@/components/TerminalPane.vue';
 import TestResultsPane from '@/components/TestResultsPane.vue';
 import { aiApi, copilotApi, exerciseApi, modelApi } from '@/lib/api';
@@ -534,10 +535,12 @@ async function handleRetryReport() {
               class="min-h-0 flex-1 overflow-y-auto p-3 text-xs"
             >
               <div
-                v-if="store.report?.contentMarkdown || store.reportStreamMarkdown"
-                class="space-y-2"
+                v-if="store.report?.contentMarkdown || store.reportStreamMarkdown || (store.report?.summaryJson && store.report.summaryJson !== '{}')"
+                class="space-y-3"
               >
+                <ReportSummaryCard :summary-json="store.report?.summaryJson" />
                 <MarkdownView
+                  v-if="store.report?.contentMarkdown || store.reportStreamMarkdown"
                   :content="store.report?.contentMarkdown || store.reportStreamMarkdown"
                   :streaming="Boolean(store.reportStreamMarkdown)"
                 />
