@@ -2,6 +2,7 @@ package ai.codecraft.exercise;
 
 import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.common.AppConfig;
+import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.exercise.ExerciseDtos.BatchChangeItem;
@@ -69,6 +70,7 @@ public class ExerciseService {
     private final ProxyTokenService proxyTokens;
     private final ExecutorService virtualExecutor;
     private final ObjectMapper mapper;
+    private final AppProperties properties;
 
     public ExerciseService(
         JdbcClient jdbc,
@@ -79,7 +81,8 @@ public class ExerciseService {
         ModelConfigService modelConfigs,
         ProxyTokenService proxyTokens,
         ExecutorService virtualExecutor,
-        ObjectMapper mapper
+        ObjectMapper mapper,
+        AppProperties properties
     ) {
         this.jdbc = jdbc;
         this.problems = problems;
@@ -90,6 +93,7 @@ public class ExerciseService {
         this.proxyTokens = proxyTokens;
         this.virtualExecutor = virtualExecutor;
         this.mapper = mapper;
+        this.properties = properties;
     }
 
     public List<ExerciseView> list(UserSession user) {
@@ -133,6 +137,24 @@ public class ExerciseService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "problemId is required");
         }
         ProblemCatalog.ProblemDefinition def = problems.require(req.problemId().trim());
+
+        // Lock user row inside transaction to serialize concurrent exercise creation per user
+        jdbc.sql("SELECT id FROM users WHERE id = ? FOR UPDATE")
+            .param(user.userId())
+            .query(UUID.class)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "User not found"));
+
+        int maxUnfinished = properties.maxUnfinishedExercises();
+        Integer unfinished = jdbc.sql("SELECT count(*) FROM exercises WHERE user_id = ? AND state <> 'ENDED'")
+            .param(user.userId())
+            .query(Integer.class)
+            .single();
+        if (unfinished != null && unfinished >= maxUnfinished) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                "Maximum unfinished exercises limit reached (" + maxUnfinished + ")");
+        }
+
         UUID id = UUID.randomUUID();
         String nodeId = sandbox.pickNodeId();
         UUID modelId = req.selectedModelId();
