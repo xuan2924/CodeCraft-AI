@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import ai.codecraft.auth.AuthInterceptor;
 import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.auth.AuthService;
+import ai.codecraft.common.AppProperties;
 import ai.codecraft.exercise.ExerciseDtos.ExerciseView;
 import ai.codecraft.exercise.ExerciseService;
 import ai.codecraft.exercise.ProblemCatalog;
@@ -178,7 +179,8 @@ class TerminalControlKickTest {
             mock(ModelConfigService.class),
             mock(ProxyTokenService.class),
             Executors.newVirtualThreadPerTaskExecutor(),
-            MAPPER
+            MAPPER,
+            mock(AppProperties.class)
         );
 
         var lease = svc.takeoverControl(user, exId);

@@ -28,8 +28,8 @@
   - 控制权踢断与演练结束清理（`ExerciseService.java`、`TerminalWsHandler.java`、`TerminalPane.vue`）：`takeoverControl` 广播 `CONTROL_TAKEN(generation)`、`end()`/`delete()` 在事务提交后广播 `EXERCISE_ENDED`；`TerminalWsHandler` 监听 `ControlBus` 后向匹配会话发送 `kicked` JSON 提示帧并主动以 `4001`/`4002` 关闭 WebSocket 及 gRPC PTY 流；前端 `TerminalPane.vue` 展示明确的断开原因与重连指引。
 - **确定性单元/替身测试**：
   - Go（`go vet ./...; go test -count=1 ./...`）：`internal/workspace`、`internal/runner`（含 `fakeNetworkClient` 测试）、`internal/server` 全绿通过（新增 `git_isolation_test.go`、`internal_network_test.go`）。
-  - Java（`mvn test`）：Checkstyle 0 违规，29/29 用例通过（新增 `TerminalControlKickTest` 覆盖 `CONTROL_TAKEN` 按 `fenceEpoch < generation` 精确踢断、`EXERCISE_ENDED` 全踢断及 `ExerciseService` 广播）。
-  - Frontend（`npm run typecheck; npm run lint; npm run test:unit`）：全部通过（2 files / 6 tests）。
+  - Java（`mvn test`）：Checkstyle 0 违规，52/52 用例通过（新增 `TerminalControlKickTest` 覆盖 `CONTROL_TAKEN` 按 `fenceEpoch < generation` 精确踢断、`EXERCISE_ENDED` 全踢断及 `ExerciseService` 广播）。
+  - Frontend（`npm run typecheck; npm run lint; npm run test:unit`）：全部通过（3 files / 10 tests）。
 - **真实 Docker 实测（Docker 29.4.0 + `codecraft-runner:latest`）**：
   - `$env:CODECRAFT_REAL_DOCKER_TEST="1"; go test -count=1 -v -run TestRealDockerDevContainerGitIsolationAndInternalNetwork ./internal/runner/...` 通过（15.29s）：
     - `docker network inspect codecraft_sandbox_internal` 确认自动创建且 `Internal=true Driver=bridge`。

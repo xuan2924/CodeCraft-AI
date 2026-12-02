@@ -50,6 +50,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -75,6 +76,7 @@ public class ExerciseService {
     private final ObjectMapper mapper;
     private final AppProperties properties;
 
+    @Autowired
     public ExerciseService(
         JdbcClient jdbc,
         ProblemCatalog problems,
@@ -99,6 +101,37 @@ public class ExerciseService {
         this.virtualExecutor = virtualExecutor;
         this.mapper = mapper;
         this.properties = properties;
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, properties);
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, null);
     }
 
     public List<ExerciseView> list(UserSession user) {
