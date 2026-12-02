@@ -44,7 +44,7 @@ type TerminalHandle interface {
 }
 
 type Runner interface {
-	Ready() bool
+	Ready(ctx context.Context) bool
 	ActiveContainers() uint32
 	MaxContainers() uint32
 	RunTest(ctx context.Context, exerciseID, problemID, target string, timeoutSec int, files map[string][]byte) (*TestResult, error)
