@@ -683,8 +683,16 @@ async function handleRetryReport() {
             class="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             <div class="flex shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-[11px]">
+              <label
+                for="interviewer-mode-select"
+                class="sr-only"
+              >
+                面试官模式
+              </label>
               <select
+                id="interviewer-mode-select"
                 v-model="interviewerMode"
+                aria-label="面试官模式"
                 class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
               >
                 <option value="CLARIFY">
@@ -697,9 +705,18 @@ async function handleRetryReport() {
                   技术追问 (DEFENSE)
                 </option>
               </select>
+              <label
+                v-if="interviewerMode === 'HINT'"
+                for="interviewer-hint-level-select"
+                class="sr-only"
+              >
+                提示等级
+              </label>
               <select
                 v-if="interviewerMode === 'HINT'"
+                id="interviewer-hint-level-select"
                 v-model.number="hintLevel"
+                aria-label="提示等级"
                 class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
               >
                 <option :value="1">
