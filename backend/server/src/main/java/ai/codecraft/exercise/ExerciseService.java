@@ -25,6 +25,7 @@ import ai.codecraft.exercise.ExerciseDtos.TestRunView;
 import ai.codecraft.exercise.ExerciseDtos.UpdateSettingsRequest;
 import ai.codecraft.model.ModelConfigService;
 import ai.codecraft.model.ProxyTokenService;
+import ai.codecraft.redis.ControlBus;
 import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
@@ -49,6 +50,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,11 +69,39 @@ public class ExerciseService {
     private final SandboxGateway sandbox;
     private final RedisStateService redis;
     private final SseHub sseHub;
+    private final ControlBus controlBus;
     private final ModelConfigService modelConfigs;
     private final ProxyTokenService proxyTokens;
     private final ExecutorService virtualExecutor;
     private final ObjectMapper mapper;
     private final AppProperties properties;
+
+    @Autowired
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ControlBus controlBus,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this.jdbc = jdbc;
+        this.problems = problems;
+        this.sandbox = sandbox;
+        this.redis = redis;
+        this.sseHub = sseHub;
+        this.controlBus = controlBus;
+        this.modelConfigs = modelConfigs;
+        this.proxyTokens = proxyTokens;
+        this.virtualExecutor = virtualExecutor;
+        this.mapper = mapper;
+        this.properties = properties;
+    }
 
     public ExerciseService(
         JdbcClient jdbc,
@@ -85,16 +115,23 @@ public class ExerciseService {
         ObjectMapper mapper,
         AppProperties properties
     ) {
-        this.jdbc = jdbc;
-        this.problems = problems;
-        this.sandbox = sandbox;
-        this.redis = redis;
-        this.sseHub = sseHub;
-        this.modelConfigs = modelConfigs;
-        this.proxyTokens = proxyTokens;
-        this.virtualExecutor = virtualExecutor;
-        this.mapper = mapper;
-        this.properties = properties;
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, properties);
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, null);
     }
 
     public List<ExerciseView> list(UserSession user) {
@@ -238,6 +275,7 @@ public class ExerciseService {
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
             redis.enqueueReport(exerciseId, user.userId());
+            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ENDED", "stage", ex.stage(), "reportState", "QUEUED"));
         });
         return requireOwned(user.userId(), exerciseId);
@@ -249,6 +287,7 @@ public class ExerciseService {
         jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, user.userId()).update();
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
+            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             try {
                 sandbox.deleteWorkspace(ex.sandboxNodeId(), exerciseId.toString());
             } catch (Exception ignored) {
@@ -281,6 +320,7 @@ public class ExerciseService {
         requireOwned(user.userId(), exerciseId);
         var lease = redis.takeoverControl(exerciseId, user.userId());
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
+        controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());
     }
 
