@@ -143,6 +143,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   const btwStreamText = ref<string>('');
   const btwStreamThinking = ref<string>('');
+  const btwRequestId = ref<string>('');
+  const btwError = ref<string>('');
 
   const interviewerMessages = ref<InterviewerMessage[]>([]);
   const interviewerStreamText = ref<string>('');
@@ -185,6 +187,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     pendingApproval.value = null;
     btwStreamText.value = '';
     btwStreamThinking.value = '';
+    btwRequestId.value = '';
+    btwError.value = '';
     interviewerMessages.value = [];
     interviewerStreamText.value = '';
     report.value = null;
@@ -456,9 +460,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       case 'copilot_btw_done': {
         if (!isBtwMessage(raw)) break;
         const btw = raw;
-        if (type === 'copilot_btw_done') {
-          btwStreamText.value = '';
-          btwStreamThinking.value = '';
+        if (btw.conversationId === activeConversationId.value) {
+          if (type === 'copilot_btw_done') {
+            btwStreamText.value = '';
+            btwStreamThinking.value = '';
+            btwRequestId.value = '';
+            btwError.value = '';
+          } else if (btw.role === 'USER') {
+            // Delta events carry this request id; only correlate replies from the active side question.
+            btwRequestId.value = btw.id;
+            btwError.value = '';
+          }
         }
         if (copilotDetail.value && btw.conversationId === activeConversationId.value) {
           if (!copilotDetail.value.btwMessages.some((m) => m.id === btw.id)) {
@@ -471,15 +483,33 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         break;
       }
       case 'copilot_btw_delta': {
-        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+        const requestId = isString(data.requestId) ? data.requestId : '';
+        if (
+          data.conversationId === activeConversationId.value &&
+          isString(data.delta) &&
+          (!btwRequestId.value || !requestId || requestId === btwRequestId.value)
+        ) {
           btwStreamText.value += data.delta;
         }
         break;
       }
       case 'copilot_btw_thinking': {
-        if (data.conversationId === activeConversationId.value && isString(data.delta)) {
+        const requestId = isString(data.requestId) ? data.requestId : '';
+        if (
+          data.conversationId === activeConversationId.value &&
+          isString(data.delta) &&
+          (!btwRequestId.value || !requestId || requestId === btwRequestId.value)
+        ) {
           btwStreamThinking.value += data.delta;
         }
+        break;
+      }
+      case 'copilot_btw_error': {
+        if (data.conversationId !== activeConversationId.value) break;
+        btwStreamText.value = '';
+        btwStreamThinking.value = '';
+        btwRequestId.value = '';
+        btwError.value = isString(data.error) ? data.error : 'BTW 提问失败';
         break;
       }
       case 'interviewer_message':
@@ -547,6 +577,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     pendingApproval,
     btwStreamText,
     btwStreamThinking,
+    btwRequestId,
+    btwError,
     interviewerMessages,
     interviewerStreamText,
     report,

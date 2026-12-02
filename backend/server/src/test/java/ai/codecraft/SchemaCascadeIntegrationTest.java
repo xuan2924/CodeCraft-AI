@@ -10,6 +10,7 @@ import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.copilot.CopilotDtos.BtwMessageView;
 import ai.codecraft.copilot.CopilotDtos.MessageView;
 import ai.codecraft.copilot.CopilotDtos.ToolCallRecord;
 import ai.codecraft.copilot.CopilotStore;
@@ -22,13 +23,19 @@ import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
 import ai.codecraft.sandbox.v1.WorkspaceSnapshot;
+import ai.codecraft.skill.SkillService;
+import ai.codecraft.skill.SkillService.SkillMeta;
+import ai.codecraft.skill.SkillService.SkillRequest;
+import ai.codecraft.skill.SkillService.SkillView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -408,6 +415,80 @@ class SchemaCascadeIntegrationTest {
         var second = tx.execute(status -> service.create(session, new CreateExerciseRequest("cart-total", null, "AUTO")));
         assertThat(second).isNotNull();
         assertThat(second.state()).isEqualTo("READY");
+    }
+
+    @Test
+    void copilotStoreKeepsNewestSixtyBtwMessagesInChronologicalOrder() {
+        UUID userId = insertUser("btw-history");
+        UUID exId = insertExercise(userId, "ACTIVE", null);
+        UUID convId = insertConversation(exId);
+        CopilotStore store = new CopilotStore(jdbc, new ObjectMapper().findAndRegisterModules());
+
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        for (int i = 1; i <= 65; i++) {
+            jdbc.sql("""
+                INSERT INTO copilot_btw_messages (id, exercise_id, conversation_id, role, content, created_at)
+                VALUES (?, ?, ?, 'USER', ?, ?)
+                """)
+                .params(UUID.randomUUID(), exId, convId, "q" + i, Timestamp.from(base.plusSeconds(i)))
+                .update();
+        }
+
+        List<BtwMessageView> messages = store.listBtw(convId);
+
+        assertThat(messages).hasSize(60);
+        assertThat(messages.getFirst().content()).isEqualTo("q6");
+        assertThat(messages.getLast().content()).isEqualTo("q65");
+        assertThat(messages).extracting(BtwMessageView::content)
+            .containsExactlyElementsOf(
+                java.util.stream.IntStream.rangeClosed(6, 65).mapToObj(i -> "q" + i).toList());
+    }
+
+    @Test
+    void skillServiceKeepsNamesCaseInsensitiveValidatedAndIsolatedPerUser() {
+        UUID userA = insertUser("skill-owner");
+        UUID userB = insertUser("skill-other");
+        UserSession sessionA = new UserSession(userA, "owner", "USER", "tok-a");
+        UserSession sessionB = new UserSession(userB, "other", "USER", "tok-b");
+        SkillService service = new SkillService(jdbc);
+
+        SkillView zeta = service.create(sessionA, new SkillRequest("Zeta", "first", "body-z", true));
+        service.create(sessionA, new SkillRequest("alpha", "second", "body-a", false));
+
+        // list queries sort case-insensitively, matching the functional unique index.
+        assertThat(service.list(sessionA)).extracting(SkillView::name)
+            .containsExactly("alpha", "Zeta");
+        assertThatThrownBy(() -> service.create(sessionA, new SkillRequest("zEtA", "dup", "body", true)))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.CONFLICT));
+
+        assertThat(service.listEnabledMeta(userA)).extracting(SkillMeta::name)
+            .containsExactlyInAnyOrder("Zeta");
+        assertThat(service.readEnabledContent(userA, "ZETA")).contains("body-z");
+        assertThat(service.readEnabledContent(userB, "Zeta")).isEmpty();
+
+        assertThatThrownBy(() -> service.update(
+            sessionB, zeta.id(), new SkillRequest("Zeta", "hijack", "body", true)))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+        assertThatThrownBy(() -> service.delete(sessionB, zeta.id()))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+
+        assertThatThrownBy(() -> service.create(
+            sessionA, new SkillRequest("bad\nname", "desc", "body", true)))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        assertThatThrownBy(() -> service.create(
+            sessionA, new SkillRequest("too-big", "desc", "x".repeat(SkillService.MAX_CONTENT_CHARS + 1), true)))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+
+        SkillView max = service.create(
+            sessionA, new SkillRequest("max-content", "desc", "x".repeat(SkillService.MAX_CONTENT_CHARS), true));
+        assertThat(max.content()).hasSize(SkillService.MAX_CONTENT_CHARS);
+        assertThat(service.readEnabledContent(userA, "max-content")).hasValueSatisfying(
+            content -> assertThat(content).hasSize(SkillService.MAX_CONTENT_CHARS));
     }
 
     // --- Helpers ---

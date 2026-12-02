@@ -4,7 +4,13 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { aiApi, copilotApi, exerciseApi, modelApi } from '@/lib/api';
-import type { ControlLease, ExerciseSnapshot } from '@/lib/types';
+import type {
+  ControlLease,
+  CopilotConversation,
+  CopilotConversationDetail,
+  CopilotTask,
+  ExerciseSnapshot,
+} from '@/lib/types';
 import WorkspaceView from './WorkspaceView.vue';
 
 const sseMock = vi.hoisted(() => ({
@@ -24,8 +30,16 @@ const SlotStub = { template: '<div><slot /></div>' };
 
 const ChatThreadStub = defineComponent({
   name: 'ChatThread',
-  setup() {
-    return () => h('div');
+  props: { allowBringBack: Boolean },
+  emits: ['send', 'steer', 'bringBack'],
+  setup(props, { emit }) {
+    return () =>
+      h('div', [
+        h('button', { class: 'stub-send', onClick: () => emit('send', 'side question') }, 'send'),
+        props.allowBringBack
+          ? h('button', { class: 'stub-bringback', onClick: () => emit('bringBack', 'use a Map') }, 'bringback')
+          : null,
+      ]);
   },
 });
 
@@ -65,11 +79,42 @@ function makeSnapshot(): ExerciseSnapshot {
   };
 }
 
-function mountView() {
+function conversation(): CopilotConversation {
+  return {
+    id: 'conv-1',
+    exerciseId: 'ex-1',
+    title: 'Chat',
+    summaryText: null,
+    summaryThroughSeq: 0,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+}
+
+function runningMainTask(): CopilotTask {
+  return {
+    id: 'task-1',
+    exerciseId: 'ex-1',
+    conversationId: 'conv-1',
+    parentTaskId: null,
+    kind: 'MAIN',
+    state: 'RUNNING',
+    prompt: 'work',
+    resultSummary: null,
+    errorMessage: null,
+    startedAt: '2026-12-01T00:00:00Z',
+    finishedAt: null,
+  };
+}
+
+function mountView(options: { conversations?: CopilotConversation[]; detail?: CopilotConversationDetail } = {}) {
   vi.spyOn(modelApi, 'listPersonal').mockResolvedValue([]);
-  vi.spyOn(copilotApi, 'listConversations').mockResolvedValue([]);
+  vi.spyOn(copilotApi, 'listConversations').mockResolvedValue(options.conversations ?? []);
   vi.spyOn(aiApi, 'listInterviewer').mockResolvedValue([]);
   vi.spyOn(aiApi, 'getReport').mockResolvedValue(null);
+  if (options.detail) {
+    vi.spyOn(copilotApi, 'detail').mockResolvedValue(options.detail);
+  }
   return mount(WorkspaceView, {
     global: {
       plugins: [VueQueryPlugin],
@@ -138,5 +183,43 @@ describe('WorkspaceView async mount ownership', () => {
 
     expect(conversationsSpy).not.toHaveBeenCalled();
     expect(sseMock.connect).not.toHaveBeenCalled();
+  });
+
+  it('brings a BTW conclusion back by steering the running main task', async () => {
+    vi.spyOn(exerciseApi, 'acquireControl').mockResolvedValue({
+      status: 'ACQUIRED',
+      token: 'tok-1',
+      generation: 1,
+    });
+    vi.spyOn(exerciseApi, 'snapshot').mockResolvedValue(makeSnapshot());
+    vi.spyOn(exerciseApi, 'readFile').mockResolvedValue({
+      path: 'src/main/java/Cart.java',
+      content: 'class Cart {}',
+      sha256: 'h3',
+      revision: 3,
+    });
+    vi.spyOn(copilotApi, 'steer').mockResolvedValue(undefined);
+
+    const wrapper = mountView({
+      conversations: [conversation()],
+      detail: {
+        conversation: conversation(),
+        messages: [],
+        tasks: [runningMainTask()],
+        followups: [],
+        btwMessages: [],
+      },
+    });
+    await flushPromises();
+
+    await wrapper.get('.stub-bringback').trigger('click');
+    await flushPromises();
+
+    expect(copilotApi.steer).toHaveBeenCalledWith(
+      'ex-1',
+      'conv-1',
+      'tok-1',
+      '[BTW 结论带回]\nuse a Map',
+    );
   });
 });

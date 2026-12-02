@@ -6,7 +6,7 @@ import { computed, reactive, ref } from 'vue';
 import AppHeader from '@/components/AppHeader.vue';
 import { authApi, modelApi, skillApi } from '@/lib/api';
 import { meQueryOptions } from '@/lib/auth';
-import type { ModelProtocol, TestConnectionResult } from '@/lib/types';
+import type { ModelProtocol, SkillItem, TestConnectionResult } from '@/lib/types';
 
 const { data: me } = useQuery(meQueryOptions);
 const qc = useQueryClient();
@@ -49,6 +49,9 @@ const platformForm = reactive({
 });
 
 const skillForm = reactive({ name: '', description: '', content: '', enabled: true });
+const skillSaving = ref(false);
+const skillEditingId = ref<string | null>(null);
+const skillPending = reactive<Record<string, boolean>>({});
 const userForm = reactive({ username: '', password: '', role: 'USER' as 'USER' | 'ADMIN' });
 const platformRole = ref<'INTERVIEWER' | 'EVALUATOR'>('INTERVIEWER');
 const platformTestKey = computed(() => `platform:${platformRole.value}`);
@@ -132,28 +135,82 @@ async function testPlatformModel() {
   }
 }
 
-async function addSkill() {
+function resetSkillForm() {
+  skillForm.name = '';
+  skillForm.description = '';
+  skillForm.content = '';
+  skillForm.enabled = true;
+}
+
+function editSkill(skill: SkillItem) {
   notice.value = '';
+  skillEditingId.value = skill.id;
+  skillForm.name = skill.name;
+  skillForm.description = skill.description;
+  skillForm.content = skill.content;
+  skillForm.enabled = skill.enabled;
+}
+
+function cancelEditSkill() {
+  skillEditingId.value = null;
+  resetSkillForm();
+}
+
+async function saveSkill() {
+  if (skillSaving.value) return;
+  notice.value = '';
+  skillSaving.value = true;
   try {
-    await skillApi.create({ ...skillForm });
-    skillForm.name = '';
-    skillForm.description = '';
-    skillForm.content = '';
+    if (skillEditingId.value) {
+      await skillApi.update(skillEditingId.value, { ...skillForm });
+      notice.value = 'Skill 已更新';
+    } else {
+      await skillApi.create({ ...skillForm });
+      notice.value = 'Skill 已保存，将在 Copilot 对话中渐进式注入';
+    }
+    skillEditingId.value = null;
+    resetSkillForm();
     await qc.invalidateQueries({ queryKey: ['skills'] });
-    notice.value = 'Skill 已保存，将在 Copilot 对话中渐进式注入';
   } catch (err) {
     notice.value = err instanceof Error ? err.message : '保存 Skill 失败';
+  } finally {
+    skillSaving.value = false;
+  }
+}
+
+async function toggleSkill(skill: SkillItem) {
+  if (skillPending[skill.id]) return;
+  notice.value = '';
+  skillPending[skill.id] = true;
+  try {
+    await skillApi.update(skill.id, {
+      name: skill.name,
+      description: skill.description,
+      content: skill.content,
+      enabled: !skill.enabled,
+    });
+    await qc.invalidateQueries({ queryKey: ['skills'] });
+    notice.value = skill.enabled ? `Skill ${skill.name} 已停用` : `Skill ${skill.name} 已启用`;
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '切换 Skill 状态失败';
+  } finally {
+    delete skillPending[skill.id];
   }
 }
 
 async function deleteSkill(id: string) {
+  if (skillPending[id]) return;
   notice.value = '';
+  skillPending[id] = true;
   try {
     await skillApi.remove(id);
+    if (skillEditingId.value === id) cancelEditSkill();
     await qc.invalidateQueries({ queryKey: ['skills'] });
     notice.value = 'Skill 已删除';
   } catch (err) {
     notice.value = err instanceof Error ? err.message : '删除 Skill 失败';
+  } finally {
+    delete skillPending[id];
   }
 }
 
@@ -367,38 +424,71 @@ async function addUser() {
         >
           <form
             class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs"
-            @submit.prevent="addSkill"
+            @submit.prevent="saveSkill"
           >
             <div class="grid gap-3 md:grid-cols-2">
-              <input
-                v-model="skillForm.name"
-                required
-                aria-label="Skill 名称"
-                placeholder="Skill 名称（如 java-concurrency）"
-                class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              <label
+                for="skill-name"
+                class="flex flex-col gap-1"
               >
-              <input
-                v-model="skillForm.description"
-                required
-                aria-label="Skill 简短描述"
-                placeholder="简短描述（注入系统提示词元数据）"
-                class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                <span class="text-slate-400">Skill 名称</span>
+                <input
+                  id="skill-name"
+                  v-model="skillForm.name"
+                  required
+                  aria-label="Skill 名称"
+                  placeholder="Skill 名称（如 java-concurrency）"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
+              <label
+                for="skill-description"
+                class="flex flex-col gap-1"
               >
+                <span class="text-slate-400">简短描述</span>
+                <input
+                  id="skill-description"
+                  v-model="skillForm.description"
+                  required
+                  aria-label="Skill 简短描述"
+                  placeholder="简短描述（注入系统提示词元数据）"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
             </div>
-            <textarea
-              v-model="skillForm.content"
-              required
-              rows="4"
-              aria-label="Skill Markdown 指令内容"
-              placeholder="完整 Markdown 指令内容（Copilot 按需调用 read_skill 读取）"
-              class="w-full rounded border border-slate-700 bg-slate-950 p-3 text-white"
-            />
-            <button
-              type="submit"
-              class="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500"
+            <label
+              for="skill-content"
+              class="flex flex-col gap-1"
             >
-              创建 Skill
-            </button>
+              <span class="text-slate-400">Markdown 指令内容</span>
+              <textarea
+                id="skill-content"
+                v-model="skillForm.content"
+                required
+                rows="4"
+                aria-label="Skill Markdown 指令内容"
+                placeholder="完整 Markdown 指令内容（Copilot 按需调用 read_skill 读取）"
+                class="w-full rounded border border-slate-700 bg-slate-950 p-3 text-white"
+              />
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                :disabled="skillSaving"
+                class="rounded-lg bg-indigo-600 px-4 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                {{ skillSaving ? '保存中…' : skillEditingId ? '保存 Skill 修改' : '创建 Skill' }}
+              </button>
+              <button
+                v-if="skillEditingId"
+                type="button"
+                aria-label="取消编辑 Skill"
+                class="rounded border border-slate-700 px-3 py-2 text-slate-300 hover:bg-slate-800"
+                @click="cancelEditSkill"
+              >
+                取消编辑
+              </button>
+            </div>
           </form>
 
           <div class="space-y-2">
@@ -410,19 +500,44 @@ async function addUser() {
               <div>
                 <div class="font-semibold text-white">
                   {{ s.name }}
+                  <span
+                    class="ml-2 rounded px-1.5 py-0.5 text-[10px]"
+                    :class="s.enabled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'"
+                  >{{ s.enabled ? '已启用' : '已停用' }}</span>
                 </div>
                 <div class="text-slate-400">
                   {{ s.description }}
                 </div>
               </div>
-              <button
-                type="button"
-                :aria-label="`删除 Skill ${s.name}`"
-                class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
-                @click="deleteSkill(s.id)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </button>
+              <div class="flex items-center gap-2">
+                <label class="flex items-center gap-1 text-slate-300">
+                  <input
+                    type="checkbox"
+                    :checked="s.enabled"
+                    :disabled="Boolean(skillPending[s.id])"
+                    :aria-label="`启用 Skill ${s.name}`"
+                    @change="toggleSkill(s)"
+                  >
+                  <span>启用</span>
+                </label>
+                <button
+                  type="button"
+                  :aria-label="`编辑 Skill ${s.name}`"
+                  class="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                  @click="editSkill(s)"
+                >
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  :disabled="Boolean(skillPending[s.id])"
+                  :aria-label="`删除 Skill ${s.name}`"
+                  class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400 disabled:opacity-40"
+                  @click="deleteSkill(s.id)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
             <div
               v-if="skills && skills.length === 0"

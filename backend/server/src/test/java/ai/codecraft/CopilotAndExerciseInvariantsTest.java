@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -194,6 +195,54 @@ class CopilotAndExerciseInvariantsTest {
             .thenReturn(new FileTreeView(3, List.of(path), Map.of(path, "hash-3"), List.of("src/main/java")));
         var applied = tools.execute(ctx, "edit_file", editArgs);
         assertThat(applied.content()).contains("APPLIED");
+    }
+
+    @Test
+    void subagentRejectsEveryMutatingToolAndSkillLookupErrorsAreExplicit() {
+        ExerciseService exSvc = mock(ExerciseService.class);
+        SkillService skillSvc = mock(SkillService.class);
+        CopilotTools tools = new CopilotTools(exSvc, skillSvc, HttpClient.newHttpClient(), MAPPER, props("default@127.0.0.1:9090"));
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, Instant.now(), null, null, "AUTO", Instant.now(), Instant.now());
+
+        AtomicInteger subagentCalls = new AtomicInteger();
+        ToolContext subCtx = new ToolContext(userId, ex, 1L, true, new ConcurrentHashMap<>(),
+            (name, args) -> ApprovalResult.approved(), prompt -> {
+                subagentCalls.incrementAndGet();
+                return new SubagentOutcome(null, "");
+            });
+
+        Map<String, String> writeToolArgs = Map.of(
+            "edit_file", "{\"path\":\"A.java\",\"old_text\":\"a\",\"new_text\":\"b\"}",
+            "write_file", "{\"path\":\"A.java\",\"content\":\"x\"}",
+            "bash", "{\"command\":\"rm -rf src\"}",
+            "run_tests", "{}",
+            "spawn_subagent", "{\"prompt\":\"scan\"}");
+        for (Map.Entry<String, String> entry : writeToolArgs.entrySet()) {
+            var out = tools.execute(subCtx, entry.getKey(), entry.getValue());
+            assertThat(out.content())
+                .as("subagent must reject %s", entry.getKey())
+                .contains("strictly read-only");
+        }
+        assertThat(subagentCalls.get()).isZero();
+        verify(exSvc, never()).applyChangesInternal(any(), any(), anyLong(), anyLong(), anyString(), any());
+        verify(exSvc, never()).runCommandSync(any(), any(), anyLong(), anyString(), anyString());
+        verify(exSvc, never()).runTestSync(any(), any(), anyLong());
+
+        when(skillSvc.readEnabledContent(userId, "missing")).thenReturn(Optional.empty());
+        var missing = tools.execute(subCtx, "read_skill", "{\"name\":\"missing\"}");
+        assertThat(missing.content()).contains("Enabled skill not found: missing");
+
+        String maxContent = "x".repeat(SkillService.MAX_CONTENT_CHARS);
+        when(skillSvc.readEnabledContent(userId, "max")).thenReturn(Optional.of(maxContent));
+        var loaded = tools.execute(subCtx, "read_skill", "{\"name\":\"max\"}");
+        assertThat(loaded.content())
+            .as("skill content limit must align with tool output truncation")
+            .doesNotContain("[truncated]");
     }
 
     @Test

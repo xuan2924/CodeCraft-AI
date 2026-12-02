@@ -229,3 +229,103 @@ describe('workspace store SSE payload validation', () => {
     expect(store.snapshot.files.revision).toBe(4);
   });
 });
+
+describe('workspace store BTW correlation and errors', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    sessionStorage.clear();
+  });
+
+  function seedBtwStore() {
+    const store = useWorkspaceStore();
+    store.reset('ex-1');
+    store.activeConversationId = 'conv-1';
+    store.copilotDetail = {
+      conversation: {
+        id: 'conv-1',
+        exerciseId: 'ex-1',
+        title: 'Chat',
+        summaryText: null,
+        summaryThroughSeq: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+      messages: [],
+      tasks: [],
+      followups: [],
+      btwMessages: [],
+    };
+    return store;
+  }
+
+  it('drops deltas from a stale request id and applies the active request id', () => {
+    const store = seedBtwStore();
+    store.btwRequestId = 'req-1';
+
+    store.applySseEvent('copilot_btw_delta', { conversationId: 'conv-1', requestId: 'req-2', delta: 'stale' });
+    store.applySseEvent('copilot_btw_thinking', { conversationId: 'conv-1', requestId: 'req-2', delta: 'stale-think' });
+    expect(store.btwStreamText).toBe('');
+    expect(store.btwStreamThinking).toBe('');
+
+    store.applySseEvent('copilot_btw_delta', { conversationId: 'conv-1', requestId: 'req-1', delta: 'live' });
+    store.applySseEvent('copilot_btw_thinking', { conversationId: 'conv-1', requestId: 'req-1', delta: 'live-think' });
+    expect(store.btwStreamText).toBe('live');
+    expect(store.btwStreamThinking).toBe('live-think');
+  });
+
+  it('tracks the user BTW message request id and surfaces copilot_btw_error', () => {
+    const store = seedBtwStore();
+    store.btwStreamText = 'partial';
+    store.btwStreamThinking = 'partial-think';
+
+    store.applySseEvent('copilot_btw_message', {
+      id: 'btw-1',
+      conversationId: 'conv-1',
+      role: 'USER',
+      content: 'side question',
+      thinking: null,
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    expect(store.btwRequestId).toBe('btw-1');
+
+    // BTW events from another conversation must not hijack the active request correlation.
+    store.applySseEvent('copilot_btw_message', {
+      id: 'btw-other',
+      conversationId: 'conv-2',
+      role: 'USER',
+      content: 'other',
+      thinking: null,
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    expect(store.btwRequestId).toBe('btw-1');
+
+    store.applySseEvent('copilot_btw_error', {
+      conversationId: 'conv-1',
+      requestId: 'btw-1',
+      error: 'provider down',
+    });
+    expect(store.btwError).toBe('provider down');
+    expect(store.btwStreamText).toBe('');
+    expect(store.btwStreamThinking).toBe('');
+    expect(store.btwRequestId).toBe('');
+  });
+
+  it('clears the BTW request id after the reply is done', () => {
+    const store = seedBtwStore();
+    store.btwRequestId = 'btw-1';
+    store.btwStreamText = 'partial';
+
+    store.applySseEvent('copilot_btw_done', {
+      id: 'btw-2',
+      conversationId: 'conv-1',
+      role: 'ASSISTANT',
+      content: 'answer',
+      thinking: null,
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+
+    expect(store.btwRequestId).toBe('');
+    expect(store.btwStreamText).toBe('');
+    expect(store.copilotDetail?.btwMessages.map((m) => m.id)).toEqual(['btw-2']);
+  });
+});

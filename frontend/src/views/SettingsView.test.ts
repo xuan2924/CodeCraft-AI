@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter } from 'vue-router';
-import type { ModelConfig } from '@/lib/types';
+import type { ModelConfig, SkillItem } from '@/lib/types';
 import SettingsView from './SettingsView.vue';
 
 const apiMocks = vi.hoisted(() => ({
@@ -26,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   skillApi: {
     list: vi.fn(),
     create: vi.fn(),
+    update: vi.fn(),
     remove: vi.fn(),
   },
 }));
@@ -41,6 +42,18 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 const passthrough = { template: '<div><slot /></div>' };
+
+function skill(overrides: Partial<SkillItem> = {}): SkillItem {
+  return {
+    id: 'skill-1',
+    name: 'java-perf',
+    description: 'JVM performance notes',
+    content: 'Use primitive arrays',
+    enabled: true,
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
 
 function model(overrides: Partial<ModelConfig> = {}): ModelConfig {
   return {
@@ -136,6 +149,75 @@ describe('SettingsView', () => {
     await deleteButton.trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('删除请求失败');
+  });
+
+  it('edits an existing skill through PUT with labelled fields', async () => {
+    apiMocks.skillApi.list.mockResolvedValue([skill()]);
+    apiMocks.skillApi.update.mockResolvedValue(skill({ name: 'java-perf-v2', description: 'updated' }));
+
+    const wrapper = await mountSettings();
+    expect(wrapper.find('label[for="skill-name"]').exists()).toBe(true);
+    expect(wrapper.find('label[for="skill-description"]').exists()).toBe(true);
+    expect(wrapper.find('label[for="skill-content"]').exists()).toBe(true);
+
+    await wrapper.get('button[aria-label="编辑 Skill java-perf"]').trigger('click');
+    await wrapper.get('#skill-name').setValue('java-perf-v2');
+    await wrapper.get('#skill-description').setValue('updated');
+    const skillForm = wrapper.findAll('form').find((form) => form.find('#skill-name').exists());
+    await skillForm!.trigger('submit');
+    await flushPromises();
+
+    expect(apiMocks.skillApi.update).toHaveBeenCalledWith(
+      'skill-1',
+      expect.objectContaining({ name: 'java-perf-v2', description: 'updated', enabled: true }),
+    );
+    expect(apiMocks.skillApi.create).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('Skill 已更新');
+  });
+
+  it('toggles the enabled flag through PUT', async () => {
+    apiMocks.skillApi.list.mockResolvedValue([skill()]);
+    apiMocks.skillApi.update.mockResolvedValue(skill({ enabled: false }));
+
+    const wrapper = await mountSettings();
+    await wrapper.get('input[aria-label="启用 Skill java-perf"]').setValue(false);
+    await flushPromises();
+
+    expect(apiMocks.skillApi.update).toHaveBeenCalledWith(
+      'skill-1',
+      expect.objectContaining({ name: 'java-perf', enabled: false }),
+    );
+  });
+
+  it('prevents duplicate skill submissions while a save is in flight', async () => {
+    let resolveCreate!: (value: SkillItem) => void;
+    apiMocks.skillApi.create.mockImplementation(
+      () => new Promise<SkillItem>((resolve) => { resolveCreate = resolve; }),
+    );
+
+    const wrapper = await mountSettings();
+    await wrapper.get('#skill-name').setValue('concurrency');
+    await wrapper.get('#skill-description').setValue('thread notes');
+    await wrapper.get('#skill-content').setValue('body');
+    const skillForm = wrapper.findAll('form').find((form) => form.find('#skill-name').exists());
+
+    await skillForm!.trigger('submit');
+    await skillForm!.trigger('submit');
+    expect(apiMocks.skillApi.create).toHaveBeenCalledTimes(1);
+
+    resolveCreate(skill({ id: 'skill-2', name: 'concurrency' }));
+    await flushPromises();
+  });
+
+  it('surfaces skill deletion failures', async () => {
+    apiMocks.skillApi.list.mockResolvedValue([skill()]);
+    apiMocks.skillApi.remove.mockRejectedValue(new Error('删除 Skill 请求失败'));
+
+    const wrapper = await mountSettings();
+    await wrapper.get('button[aria-label="删除 Skill java-perf"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('删除 Skill 请求失败');
   });
 
   it('saves the platform form independently, clears the api key and shows the sync probe result', async () => {
