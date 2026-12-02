@@ -244,7 +244,11 @@ async function handleAskInterviewer(prompt: string) {
 }
 
 async function handleSettingsChange(selectedModelId: string | null, approvalMode: 'AUTO' | 'ASK') {
-  const updated = await exerciseApi.updateSettings(exerciseId.value, { selectedModelId, approvalMode });
+  const updated = await exerciseApi.updateSettings(
+    exerciseId.value,
+    { selectedModelId, approvalMode },
+    store.controlToken,
+  );
   if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated };
 }
 

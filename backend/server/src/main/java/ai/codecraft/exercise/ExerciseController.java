@@ -79,10 +79,11 @@ public class ExerciseController {
     @PutMapping("/api/exercises/{id}/settings")
     public ApiResponse<ExerciseView> updateSettings(
         @PathVariable UUID id,
+        @RequestHeader(value = CONTROL_HEADER, required = false) String controlToken,
         @RequestBody UpdateSettingsRequest body,
         HttpServletRequest req
     ) {
-        return ApiResponse.ok(service.updateSettings(AuthInterceptor.current(req), id, body));
+        return ApiResponse.ok(service.updateSettings(AuthInterceptor.current(req), id, controlToken, body));
     }
 
     @PostMapping("/api/exercises/{id}/control/acquire")

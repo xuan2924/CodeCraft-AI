@@ -119,8 +119,12 @@ export const exerciseApi = {
   snapshot: (id: string, signal?: AbortSignal) =>
     request<ExerciseSnapshot>(`/api/exercises/${id}/snapshot`, { signal }),
   remove: (id: string) => request<void>(`/api/exercises/${id}`, { method: 'DELETE' }),
-  updateSettings: (id: string, body: { selectedModelId?: string | null; approvalMode?: 'AUTO' | 'ASK' }) =>
-    request<ExerciseItem>(`/api/exercises/${id}/settings`, { method: 'PUT', body }),
+  updateSettings: (
+    id: string,
+    body: { selectedModelId?: string | null; approvalMode?: 'AUTO' | 'ASK' },
+    controlToken?: string | null,
+  ) =>
+    request<ExerciseItem>(`/api/exercises/${id}/settings`, { method: 'PUT', controlToken, body }),
   acquireControl: (id: string, token?: string | null) =>
     request<ControlLease>(`/api/exercises/${id}/control/acquire`, { method: 'POST', body: { token: token ?? '' } }),
   takeoverControl: (id: string) =>

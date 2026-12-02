@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,12 +26,12 @@ public class ProblemCatalog {
 
     private final Path problemsRoot;
     private final ObjectMapper mapper;
-    private final Map<String, ProblemDefinition> catalog = new LinkedHashMap<>();
+    private volatile Map<String, ProblemDefinition> catalog = Map.of();
 
     public ProblemCatalog(AppProperties properties, ObjectMapper mapper) {
         this.mapper = mapper;
         this.problemsRoot = resolveProblemsDir(properties.problemsDir());
-        reload();
+        loadCatalog();
     }
 
     public record ProblemSummary(
@@ -53,21 +54,29 @@ public class ProblemCatalog {
     ) {}
 
     public synchronized void reload() {
-        catalog.clear();
+        loadCatalog();
+    }
+
+    private void loadCatalog() {
         if (!Files.isDirectory(problemsRoot)) {
             LOG.warn("Problems directory not found: {}", problemsRoot.toAbsolutePath());
+            this.catalog = Map.of();
             return;
         }
+        Map<String, ProblemDefinition> next = new LinkedHashMap<>();
         try (var stream = Files.list(problemsRoot)) {
-            List<Path> dirs = stream.filter(Files::isDirectory).sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
+            List<Path> dirs = stream.filter(Files::isDirectory)
+                .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                .toList();
             for (Path dir : dirs) {
                 Path meta = dir.resolve("problem.json");
                 if (!Files.isRegularFile(meta)) {
                     continue;
                 }
                 ProblemDefinition def = parseProblem(dir, meta);
-                catalog.put(def.summary().id(), def);
+                next.put(def.summary().id(), def);
             }
+            this.catalog = Collections.unmodifiableMap(next);
         } catch (IOException ex) {
             LOG.warn("Failed to scan problems directory: {}", ex.getMessage());
         }
