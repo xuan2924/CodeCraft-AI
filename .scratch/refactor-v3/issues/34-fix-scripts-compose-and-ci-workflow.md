@@ -36,6 +36,7 @@
   - CI：`tracer.yml` 移除 `generate-proto.sh`、`test-tracer.mjs`、`verify.mjs --all` 引用，quick 前增加 `--docs`，heavy 改为 `--build`；新增 `docs.yml`，使 `docs/**/*.md` 与 CURRENT 文档变更也触发 `--docs`。README 同步 Maven 调用方式。
 - **验证（Windows 11 / Node 24.9.0 / JDK 21.0.11 / Go 1.26.5，2026-12-02）**：
   - `node scripts/verify.mjs --quick --build`：**exit 0**。Java `./mvnw -q test`（Checkstyle+单测）、L2 runner `javac`、`go test ./...`、`go vet ./...`、前端 typecheck/lint/unit（5 文件 15 用例）/build 全部通过；入口 chunk `index-DHsTBebZ.js` 136.1 KB（≤300 KB）；生产 LOC 19,330（≤23,000）；输出中 `DEP0190` 0 次（`grep -c DEP0190`）。
+  - 合并 `feat/refactor-v3-fixes`（`54ba687`）后复跑：`node scripts/verify.mjs --quick --build` **exit 0**（`ALL VERIFICATION CHECKS PASSED`，入口 chunk `index-BVos_50A.js` 136.6 KB，生产 LOC 19,758，`DEP0190` 0 次；前端 9 文件 32 用例）；`node scripts/verify.mjs --docs` exit 0（`0 error(s), 26 docs scanned`）。
   - `node scripts/verify.mjs --docs`：**exit 0**，`0 error(s), 26 docs scanned`；`node scripts/verify.mjs --docs --quick --build` 0 秒退出，证明 docs 早退分支在 quick lane 之前。
   - `.env` 解析断言：直接 `import { parseEnvFile } from './scripts/dev.mjs'`，单引号含空格/`#`、双引号、未引号内部空格、行尾注释、CRLF、空值、进程环境优先全部通过；无 `POSTGRES_PASSWORD` 时 `node scripts/dev.mjs` 以 exit 1 拒绝启动。
   - 进程树终止断言（Windows）：父进程派生孙进程后 `killProcessTree(parent, { force: true })`，`taskkill /T /F` 后孙进程确认消失。
