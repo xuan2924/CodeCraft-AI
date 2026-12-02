@@ -19,6 +19,7 @@ type MonacoEditorInstance = import('monaco-editor').editor.IStandaloneCodeEditor
 let editor: MonacoEditorInstance | null = null;
 let monacoRef: typeof import('monaco-editor') | null = null;
 let suppressChange = false;
+let disposed = false;
 
 function detectLanguage(filePath: string): string {
   if (filePath.endsWith('.java')) return 'java';
@@ -35,6 +36,8 @@ onMounted(async () => {
   if (!container.value) return;
   const monaco = await import('monaco-editor');
   monacoRef = monaco;
+  // The lazy import can outlive the component; never create an editor for an unmounted owner.
+  if (disposed || !container.value) return;
   loading.value = false;
 
   editor = monaco.editor.create(container.value, {
@@ -92,6 +95,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  disposed = true;
   editor?.dispose();
   editor = null;
 });

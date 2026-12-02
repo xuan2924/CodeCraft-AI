@@ -13,6 +13,7 @@ import (
 )
 
 type gitJob struct {
+	ctx     context.Context
 	gitDir  string
 	wsDir   string
 	message string
@@ -30,9 +31,8 @@ func NewGitWorker() *GitWorker {
 	return &GitWorker{queues: make(map[string]chan gitJob)}
 }
 
-func (g *GitWorker) getQueue(exerciseID string) chan gitJob {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+// queueLocked returns the per-exercise queue, creating its owner goroutine. Callers must hold g.mu.
+func (g *GitWorker) queueLocked(exerciseID string) chan gitJob {
 	ch, ok := g.queues[exerciseID]
 	if !ok {
 		ch = make(chan gitJob, 64)
@@ -48,7 +48,7 @@ func (g *GitWorker) loop(ch chan gitJob) {
 	for job := range ch {
 		var err error
 		if job.wsDir != "" && job.gitDir != "" {
-			err = commitAll(job.gitDir, job.wsDir, job.message)
+			err = commitAll(job.ctx, job.gitDir, job.wsDir, job.message)
 		}
 		if job.done != nil {
 			job.done <- err
@@ -56,39 +56,55 @@ func (g *GitWorker) loop(ch chan gitJob) {
 	}
 }
 
-func (g *GitWorker) EnqueueCommit(exerciseID, gitDir, wsDir, message string) {
+// EnqueueCommit queues an asynchronous commit. Sends happen under g.mu so a concurrent
+// Drop/Close can never close the channel between lookup and send (send-on-closed panic).
+func (g *GitWorker) EnqueueCommit(ctx context.Context, exerciseID, gitDir, wsDir, message string) {
 	if message == "" {
 		message = "workspace update"
 	}
-	ch := g.getQueue(exerciseID)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ch := g.queueLocked(exerciseID)
+	// Accepted commits must outlive the originating RPC (gRPC cancels handler ctx on return),
+	// so keep context values but detach cancellation; runGit still applies its own timeout.
+	job := gitJob{ctx: context.WithoutCancel(ctx), gitDir: gitDir, wsDir: wsDir, message: message}
 	select {
-	case ch <- gitJob{gitDir: gitDir, wsDir: wsDir, message: message}:
+	case ch <- job:
 	default:
-		// Queue saturated; block to preserve ordering
-		ch <- gitJob{gitDir: gitDir, wsDir: wsDir, message: message}
+		// Queue saturated; block to preserve ordering. The owner loop drains without g.mu.
+		ch <- job
 	}
 }
 
-func (g *GitWorker) Flush(exerciseID string) error {
+// Flush waits until every job queued before the call has been committed.
+func (g *GitWorker) Flush(ctx context.Context, exerciseID string) error {
+	done := make(chan error, 1)
 	g.mu.Lock()
 	ch, ok := g.queues[exerciseID]
-	g.mu.Unlock()
 	if !ok {
+		g.mu.Unlock()
 		return nil
 	}
-	done := make(chan error, 1)
-	ch <- gitJob{done: done}
-	return <-done
+	ch <- gitJob{ctx: ctx, done: done}
+	g.mu.Unlock()
+
+	if err := <-done; err != nil {
+		return fmt.Errorf("flush git commits for %s: %w", exerciseID, err)
+	}
+	return nil
 }
 
-func (g *GitWorker) Drop(exerciseID string) {
-	_ = g.Flush(exerciseID)
+// Drop flushes and closes the per-exercise queue. The queue is removed under the same
+// lock that guards sends, so no sender can observe a closed channel.
+func (g *GitWorker) Drop(ctx context.Context, exerciseID string) error {
+	flushErr := g.Flush(ctx, exerciseID)
 	g.mu.Lock()
 	if ch, ok := g.queues[exerciseID]; ok {
 		delete(g.queues, exerciseID)
 		close(ch)
 	}
 	g.mu.Unlock()
+	return flushErr
 }
 
 func (g *GitWorker) Close() {
@@ -101,38 +117,38 @@ func (g *GitWorker) Close() {
 	g.wg.Wait()
 }
 
-func initGitRepo(gitDir, wsDir string) error {
+func initGitRepo(ctx context.Context, gitDir, wsDir string) error {
 	if err := os.MkdirAll(gitDir, 0o750); err != nil {
 		return fmt.Errorf("create git dir: %w", err)
 	}
-	if _, err := runGit(gitDir, wsDir, "init", "-q"); err != nil {
+	if _, err := runGit(ctx, gitDir, wsDir, "init", "-q"); err != nil {
 		return err
 	}
-	if _, err := runGit(gitDir, wsDir, "config", "user.name", "CodeCraft"); err != nil {
+	if _, err := runGit(ctx, gitDir, wsDir, "config", "user.name", "CodeCraft"); err != nil {
 		return err
 	}
-	if _, err := runGit(gitDir, wsDir, "config", "user.email", "sandbox@codecraft.local"); err != nil {
+	if _, err := runGit(ctx, gitDir, wsDir, "config", "user.email", "sandbox@codecraft.local"); err != nil {
 		return err
 	}
-	return commitAll(gitDir, wsDir, "initial starter")
+	return commitAll(ctx, gitDir, wsDir, "initial starter")
 }
 
-func commitAll(gitDir, wsDir, msg string) error {
-	if _, err := runGit(gitDir, wsDir, "add", "-A"); err != nil {
+func commitAll(ctx context.Context, gitDir, wsDir, msg string) error {
+	if _, err := runGit(ctx, gitDir, wsDir, "add", "-A"); err != nil {
 		return err
 	}
-	status, err := runGit(gitDir, wsDir, "status", "--porcelain")
+	status, err := runGit(ctx, gitDir, wsDir, "status", "--porcelain")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(status) == "" {
 		return nil
 	}
-	_, err = runGit(gitDir, wsDir, "commit", "-q", "-m", msg)
+	_, err = runGit(ctx, gitDir, wsDir, "commit", "-q", "-m", msg)
 	return err
 }
 
-func runGit(gitDir, wsDir string, args ...string) (string, error) {
+func runGit(parent context.Context, gitDir, wsDir string, args ...string) (string, error) {
 	absGitDir, err := filepath.Abs(gitDir)
 	if err != nil {
 		return "", fmt.Errorf("resolve git dir %q: %w", gitDir, err)
@@ -141,7 +157,7 @@ func runGit(gitDir, wsDir string, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve workspace dir %q: %w", wsDir, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = absWsDir
