@@ -4,9 +4,9 @@
 
 ## 基线与环境
 
-- **代码基线**：`3c33fe3`（`feat/refactor-v3-fixes` 的最终 tip；包含票 12–35 与双轴复审修复，后续仅允许台账/文档改动）。
+- **代码基线**：`75cd618`（`feat/refactor-v3-fixes` 的 tip；在 `3c33fe3` 的票 12–35 与双轴复审修复之上，追加冷缓存 Docker 输出解析修复）。
 - **运行环境**：Windows 11；JDK 21.0.11（Temurin）；Go 1.26.5（windows/amd64）；Node 24.9.0；npm 11.6.0；Docker 29.4.0（Linux containers）；Vitest 4.1.12。
-- **数据库**：Java 集成测试使用 Testcontainers 启动的真实 PostgreSQL 17.12。
+- **数据库**：Java 集成测试默认用临时 Docker 容器 `postgres:17`；`CODECRAFT_TEST_JDBC_URL` 可指向外部 PostgreSQL。
 
 ## 本次复跑（2026-12-02）
 
@@ -28,6 +28,15 @@
 [check-docs] 0 error(s), 28 docs scanned
 ```
 
+## CI 复跑（2026-12-03）
+
+| 项目 | 命令/来源 | 结果 | 证据路径/说明 |
+|---|---|---|---|
+| GitHub Actions heavy | `gh workflow run tracer.yml --ref feat/refactor-v3-fixes -f scope=heavy` | **PASS**（`75cd618`，2m41s）：`--docs`、Java 全量（冷缓存拉取 `postgres:17` 的真实 PG17 集成测试）、Go 测试与 `vet`、前端 typecheck/lint/单测、生产构建、LOC 审计全部通过；入口 chunk 136.6 KB，生产 LOC 21,642 | <https://github.com/xuan2924/CodeCraft-AI/actions/runs/46925602510> |
+| Java 全量（修复后） | `cd backend/server && ./mvnw -q test` | **PASS**；148 tests，0 failures，0 errors，0 skipped（含新增 `SchemaCascadeContainerIdTest` 3 项） | `backend/server/target/surefire-reports/` |
+
+本次修复：`SchemaCascadeIntegrationTest` 不再合并 stdout/stderr，只从 `docker run` 输出解析 64 位容器 ID；新增 `SchemaCascadeContainerIdTest` 覆盖拉取进度与 ID 混排的确定性样例。
+
 ## 历史实测记录（非本次复跑，结果见原票 Comments）
 
 | 项目 | 命令/来源 | 记录结果 |
@@ -45,8 +54,7 @@
 | 三题 Base+Challenge 全量回归 | **未测** | 票 22 只覆盖 `cart-total` 的真实 Docker L2 回归；未在三道题上逐一跑 Base 与 Challenge | 对 `problems/` 下每道题创建演练，分别运行 `run_tests` 的 Base/Challenge 并记录 `test_runs` |
 | Go `-race` | **未测** | 本机 Windows/MinGW 运行时与 Go race 运行时冲突，`go test -race ./...` 退出 `0xc0000139`（票 22 已记录的环境问题） | 在 Linux/CGO 环境或容器中执行 `cd backend/sandbox && go test -race ./...` |
 | `node scripts/generate-proto.mjs` | **未测** | 本机没有 `protoc`/Go 插件；CI 已移除生成步骤，Go 绑定作为提交产物存在 | 安装 `protoc`、`protoc-gen-go`、`protoc-gen-go-grpc` 后运行；Java stub 由 Maven 编译期生成 |
-| GitHub Actions 真实运行 | **未测** | 本次只在本地执行，未触发远端 workflow | 推送分支后观察 `.github/workflows/tracer.yml` 与 `docs.yml` |
-| 最终 `--quick --build` 全量复跑 | **未完成** | 复审修复后启动的全量门禁在 Java 阶段因宿主内存不足被运行环境中止；同树的 Java 145 项、Go 全部包与 `vet`、前端 72 项、`--docs` 已分别通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
+| 本地最终 `--quick --build` 全量复跑 | **未完成** | 复审修复后的本地统一门禁在 Java 阶段因宿主内存不足被中止；等价的 CI heavy `node scripts/verify.mjs --build` 已在 `75cd618` 全绿（见“CI 复跑”），本地 Java 全量 148/148 已通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
 | 完整 `node scripts/dev.mjs` 全栈 | **未测** | 会在宿主机启动 PostgreSQL/Redis 与长驻 Go/Java/Vite；本次只做模块级验证 | 配置未跟踪 `.env` 后运行 `node scripts/dev.mjs` |
 
 ## 复现约定
