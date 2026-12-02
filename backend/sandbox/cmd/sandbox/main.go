@@ -40,6 +40,7 @@ func main() {
 		RunnerImage:     runnerImage,
 		InternalNetwork: internalNet,
 		JavaInternalURL: javaInternalURL,
+		RpcKey:          rpcKey,
 		MaxContainers:   maxContainers,
 	})
 	if err != nil {

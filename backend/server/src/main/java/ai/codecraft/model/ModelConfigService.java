@@ -130,12 +130,14 @@ public class ModelConfigService {
 
     public void recordUsage(UUID userId, UUID exerciseId, String source, ModelTarget target,
                             int inTok, int cachedTok, int outTok, long latencyMs, String status) {
+        String modelId = target != null && target.modelId() != null ? target.modelId() : "unknown";
+        String protocol = target != null && target.protocol() != null ? target.protocol().name() : "UNKNOWN";
         jdbc.sql("""
             INSERT INTO llm_usage_logs
               (id, user_id, exercise_id, source, model_id, protocol, input_tokens, cached_tokens, output_tokens, latency_ms, status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
-            .params(UUID.randomUUID(), userId, exerciseId, source, target.modelId(), target.protocol().name(),
+            .params(UUID.randomUUID(), userId, exerciseId, source, modelId, protocol,
                 Math.max(0, inTok), Math.max(0, cachedTok), Math.max(0, outTok), Math.max(0L, latencyMs), status)
             .update();
     }

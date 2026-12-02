@@ -37,6 +37,7 @@ type Config struct {
 	RunnerImage     string
 	InternalNetwork string
 	JavaInternalURL string
+	RpcKey          string
 	MaxContainers   int
 }
 
@@ -375,7 +376,11 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	_ = os.MkdirAll(sockDir, 0o755)
 	_ = os.MkdirAll(cacheDir, 0o755)
 	proxySock := filepath.Join(sockDir, "proxy.sock")
-	bridge, _ := StartProxyBridge(proxySock, p.cfg.JavaInternalURL)
+	bridge, err := StartProxyBridge(proxySock, p.cfg.JavaInternalURL, exerciseID, p.cfg.RpcKey)
+	if err != nil {
+		p.releaseSlot()
+		return nil, fmt.Errorf("start proxy bridge: %w", err)
+	}
 
 	pids := int64(256)
 	netCfg := &network.NetworkingConfig{
@@ -604,15 +609,26 @@ func waitForSocket(ctx context.Context, sockPath string, maxWait time.Duration) 
 	return fmt.Errorf("timed out waiting for HotTestDaemon socket %s", sockPath)
 }
 
+const (
+	containerProxySockPath = "/run/codecraft/proxy.sock"
+	containerProxyBaseURL  = "http://127.0.0.1:18080"
+)
+
+// devContainerEnv constructs container exec environment variables for the Host LLM Proxy.
+// Real provider API keys never enter containers; only the short-lived HMAC proxyToken is injected.
+// Clients can use UDS (CODECRAFT_LLM_PROXY_SOCK) or standard OPENAI_BASE_URL / ANTHROPIC_BASE_URL conventions.
 func devContainerEnv(proxyToken string) []string {
 	env := []string{
 		"MAVEN_OPTS=-Dmaven.repo.local=/cache/m2",
-		"CODECRAFT_LLM_PROXY_SOCK=/run/codecraft/proxy.sock",
+		"CODECRAFT_LLM_PROXY_SOCK=" + containerProxySockPath,
+		"CODECRAFT_LLM_PROXY_BASE_URL=" + containerProxyBaseURL,
 	}
 	if proxyToken != "" {
 		env = append(env,
 			"OPENAI_API_KEY="+proxyToken,
+			"OPENAI_BASE_URL="+containerProxyBaseURL+"/v1",
 			"ANTHROPIC_API_KEY="+proxyToken,
+			"ANTHROPIC_BASE_URL="+containerProxyBaseURL,
 			"CODECRAFT_LLM_PROXY_TOKEN="+proxyToken,
 		)
 	}
