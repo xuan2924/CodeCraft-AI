@@ -34,7 +34,7 @@
 
 ## 源码怎么找
 
-- Java：`backend/server/src/main/java/ai/codecraft/{auth,common,copilot,exercise,model,redis,sandbox,skill,ai}`
+- Java：`backend/server/src/main/java/ai/codecraft/{ai,auth,common,copilot,exercise,health,model,redis,sandbox,skill}`
 - Go：`backend/sandbox/internal/{runner,server,workspace}`
 - 前端：`frontend/src/{views,components,lib,stores}`、`frontend/src/router.ts`
 - 契约：`backend/proto/sandbox.proto`

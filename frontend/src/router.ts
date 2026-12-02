@@ -14,13 +14,11 @@ export const router = createRouter({
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore();
-  if (!auth.loaded) {
-    await auth.fetchMe();
-  }
-  if (!to.meta.public && !auth.user) {
+  const user = await auth.ensureSession();
+  if (!to.meta.public && !user) {
     return { name: 'login', query: { redirect: to.fullPath } };
   }
-  if (to.name === 'login' && auth.user) {
+  if (to.name === 'login' && user) {
     return { name: 'dashboard' };
   }
   return true;
