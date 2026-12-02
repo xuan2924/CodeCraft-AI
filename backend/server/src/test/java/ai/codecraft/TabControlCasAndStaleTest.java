@@ -38,6 +38,7 @@ import ai.codecraft.copilot.CopilotTools;
 import ai.codecraft.exercise.ExerciseController;
 import ai.codecraft.exercise.ExerciseDtos.ExerciseView;
 import ai.codecraft.exercise.ExerciseService;
+import ai.codecraft.exercise.ExerciseStore;
 import ai.codecraft.exercise.ProblemCatalog;
 import ai.codecraft.model.ModelConfigService;
 import ai.codecraft.model.ModelDtos.ModelProtocol;
@@ -423,10 +424,17 @@ class TabControlCasAndStaleTest {
             new AppProperties.Llm(Duration.ofSeconds(10), Duration.ofSeconds(60), 8),
             new AppProperties.Copilot(20, 8, "", "https://api.tavily.com", Duration.ofSeconds(10)));
 
+        ExerciseStore exerciseStore = mock(ExerciseStore.class);
         ExerciseService exerciseService = spy(new ExerciseService(
-            jdbc, problems, sandbox, redis, sseHub, modelConfigs, proxyTokens, direct, mapper, props));
+            jdbc, problems, sandbox, redis, sseHub, mock(ControlBus.class), modelConfigs, proxyTokens,
+            direct, mapper, props, exerciseStore));
         AtomicReference<ExerciseView> currentEx = new AtomicReference<>(activeEx);
         doAnswer(inv -> currentEx.get()).when(exerciseService).requireOwned(userId, exerciseId);
+        when(exerciseStore.markEndedAndQueueReport(userId, exerciseId))
+            .thenReturn(new ExerciseStore.TransitionResult(endedEx, true));
+        when(exerciseStore.updateSettings(eq(userId), eq(exerciseId), any()))
+            .thenReturn(activeEx);
+        when(exerciseStore.deleteOwned(userId, exerciseId)).thenReturn(activeEx);
 
         CopilotStore copilotStore = mock(CopilotStore.class);
         when(copilotStore.createConversation(exerciseId, "Chat 2"))

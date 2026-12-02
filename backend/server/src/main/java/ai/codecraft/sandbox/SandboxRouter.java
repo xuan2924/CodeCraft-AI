@@ -47,27 +47,54 @@ public class SandboxRouter {
         String rpcKey = properties.sandbox() != null ? properties.sandbox().rpcKey() : "";
         this.authAndTraceInterceptor = new HeaderInterceptor(rpcKey);
 
+        List<String> entries = new ArrayList<>();
         for (String entry : rawNodes.split(",")) {
             String trimmed = entry.trim();
-            if (trimmed.isEmpty()) {
-                continue;
+            if (!trimmed.isEmpty()) {
+                entries.add(trimmed);
             }
-            String nodeId = "default";
-            String target = trimmed;
-            int at = trimmed.indexOf('@');
-            if (at > 0) {
-                nodeId = trimmed.substring(0, at).trim();
-                target = trimmed.substring(at + 1).trim();
-            }
-            ManagedChannel ch = ManagedChannelBuilder.forTarget(target)
-                .usePlaintext()
-                .maxInboundMessageSize(32 * 1024 * 1024)
-                .build();
-            channels.put(nodeId, ch);
-            nodeIds.add(nodeId);
         }
-        if (nodeIds.isEmpty()) {
+        if (entries.isEmpty()) {
             throw new IllegalStateException("At least one sandbox node must be configured");
+        }
+
+        try {
+            int autoIdx = 1;
+            for (String trimmed : entries) {
+                String nodeId;
+                String target;
+                int at = trimmed.indexOf('@');
+                if (at == 0) {
+                    throw new IllegalStateException("Invalid sandbox node entry (empty nodeId): " + trimmed);
+                } else if (at > 0) {
+                    nodeId = trimmed.substring(0, at).trim();
+                    target = trimmed.substring(at + 1).trim();
+                    if (nodeId.isEmpty() || target.isEmpty()) {
+                        throw new IllegalStateException("Invalid sandbox node entry: " + trimmed);
+                    }
+                    if (channels.containsKey(nodeId)) {
+                        throw new IllegalStateException("Duplicate sandbox nodeId: " + nodeId);
+                    }
+                } else {
+                    target = trimmed;
+                    if (entries.size() == 1 && !channels.containsKey("default")) {
+                        nodeId = "default";
+                    } else {
+                        do {
+                            nodeId = "default-" + autoIdx++;
+                        } while (channels.containsKey(nodeId));
+                    }
+                }
+                ManagedChannel ch = ManagedChannelBuilder.forTarget(target)
+                    .usePlaintext()
+                    .maxInboundMessageSize(32 * 1024 * 1024)
+                    .build();
+                channels.put(nodeId, ch);
+                nodeIds.add(nodeId);
+            }
+        } catch (RuntimeException ex) {
+            shutdownChannels(channels);
+            throw ex;
         }
     }
 
@@ -107,10 +134,10 @@ public class SandboxRouter {
     }
 
     private ManagedChannel resolveChannel(String nodeId) {
-        ManagedChannel ch = nodeId != null ? channels.get(nodeId) : null;
-        if (ch == null) {
-            ch = channels.get(nodeIds.getFirst());
+        if (nodeId == null || nodeId.isBlank()) {
+            throw new BusinessException(ErrorCode.SANDBOX_ERROR, "Unknown sandbox node: " + nodeId);
         }
+        ManagedChannel ch = channels.get(nodeId);
         if (ch == null) {
             throw new BusinessException(ErrorCode.SANDBOX_ERROR, "Unknown sandbox node: " + nodeId);
         }
@@ -119,6 +146,10 @@ public class SandboxRouter {
 
     @PreDestroy
     public void shutdown() {
+        shutdownChannels(channels);
+    }
+
+    private static void shutdownChannels(Map<String, ManagedChannel> channels) {
         for (ManagedChannel ch : channels.values()) {
             ch.shutdown();
             try {
@@ -152,6 +183,11 @@ public class SandboxRouter {
                     super.start(responseListener, headers);
                 }
             };
+        }
+
+        @Override
+        public String toString() {
+            return "HeaderInterceptor[rpcKey=" + (rpcKey == null || rpcKey.isBlank() ? "<empty>" : "***") + "]";
         }
     }
 }
