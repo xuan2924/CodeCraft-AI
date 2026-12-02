@@ -15,12 +15,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -50,9 +49,9 @@ public class LlmProxyController {
     private final ExerciseService exerciseService;
     private final RedisStateService redis;
     private final SsrfGuard ssrfGuard;
-    private final HttpClient sharedHttpClient;
     private final ObjectMapper mapper;
     private final ExecutorService virtualExecutor;
+    private final Duration connectTimeout;
     private final Duration readTimeout;
     private final String rpcKey;
 
@@ -62,7 +61,6 @@ public class LlmProxyController {
         ExerciseService exerciseService,
         RedisStateService redis,
         SsrfGuard ssrfGuard,
-        HttpClient sharedHttpClient,
         ObjectMapper mapper,
         ExecutorService virtualExecutor,
         AppProperties properties
@@ -72,9 +70,11 @@ public class LlmProxyController {
         this.exerciseService = exerciseService;
         this.redis = redis;
         this.ssrfGuard = ssrfGuard;
-        this.sharedHttpClient = sharedHttpClient;
         this.mapper = mapper;
         this.virtualExecutor = virtualExecutor;
+        this.connectTimeout = properties.llm() != null && properties.llm().connectTimeout() != null
+            ? properties.llm().connectTimeout()
+            : Duration.ofSeconds(15);
         this.readTimeout = properties.llm() != null && properties.llm().readTimeout() != null
             ? properties.llm().readTimeout()
             : Duration.ofSeconds(120);
@@ -93,54 +93,74 @@ public class LlmProxyController {
         ModelTarget target = null;
         String usageStatus = null;
         ByteArrayOutputStream tailCapture = new ByteArrayOutputStream();
+        HttpURLConnection conn = null;
         try {
             redis.checkRateLimit("llm-proxy", claims.userId().toString(), 60, 1.0);
             target = configService.resolvePersonal(claims.userId(), claims.modelConfigId());
-            URI baseUri = ssrfGuard.validateBaseUrl(target.baseUrl());
-            URI upstreamUri = buildUpstreamUri(baseUri, req.getRequestURI(), req.getQueryString());
+            SsrfGuard.ValidatedEndpoint endpoint = ssrfGuard.validateAndResolve(target.baseUrl());
+            URI upstreamUri = buildUpstreamUri(endpoint.uri(), req.getRequestURI(), req.getQueryString());
 
             byte[] body = readBoundedBody(req);
-            HttpRequest.Builder upstreamReq = HttpRequest.newBuilder(upstreamUri)
-                .timeout(readTimeout)
-                .method(req.getMethod(), body.length == 0
-                    ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofByteArray(body));
+            conn = ssrfGuard.openPinnedConnection(endpoint, upstreamUri, connectTimeout, readTimeout);
+            String method = req.getMethod();
+            conn.setRequestMethod(method);
 
             String contentType = req.getContentType();
-            upstreamReq.header("Content-Type", contentType == null || contentType.isBlank() ? "application/json" : contentType);
+            conn.setRequestProperty(
+                "Content-Type",
+                contentType == null || contentType.isBlank() ? "application/json" : contentType
+            );
             String accept = req.getHeader("Accept");
             if (accept != null && !accept.isBlank()) {
-                upstreamReq.header("Accept", accept);
+                conn.setRequestProperty("Accept", accept);
             }
             if (target.protocol() == ModelProtocol.ANTHROPIC) {
-                upstreamReq.header("x-api-key", target.apiKey());
+                conn.setRequestProperty("x-api-key", target.apiKey());
                 String ver = req.getHeader("anthropic-version");
-                upstreamReq.header("anthropic-version", ver == null || ver.isBlank() ? "2023-06-01" : ver);
+                conn.setRequestProperty("anthropic-version", ver == null || ver.isBlank() ? "2023-06-01" : ver);
             } else {
-                upstreamReq.header("Authorization", "Bearer " + target.apiKey());
+                conn.setRequestProperty("Authorization", "Bearer " + target.apiKey());
             }
 
-            HttpResponse<InputStream> upstreamRes = sharedHttpClient.send(
-                upstreamReq.build(), HttpResponse.BodyHandlers.ofInputStream());
-            int statusCode = upstreamRes.statusCode();
+            if (body.length > 0) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body);
+                }
+            } else if ("POST".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method)) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(0);
+            }
+
+            int statusCode = conn.getResponseCode();
             res.setStatus(statusCode);
-            upstreamRes.headers().map().forEach((name, values) -> {
-                if (PASS_RESPONSE_HEADERS.contains(name.toLowerCase()) && !values.isEmpty()) {
+            conn.getHeaderFields().forEach((name, values) -> {
+                if (name != null && PASS_RESPONSE_HEADERS.contains(name.toLowerCase(Locale.ROOT))
+                    && values != null && !values.isEmpty()) {
                     res.setHeader(name, values.getFirst());
                 }
             });
             boolean streamingStarted = false;
-            try (InputStream in = upstreamRes.body(); OutputStream out = res.getOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    streamingStarted = true;
-                    out.write(buf, 0, n);
-                    out.flush();
-                    appendTail(tailCapture, buf, n);
+            try {
+                InputStream stream = statusCode >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (stream != null) {
+                    try (InputStream in = stream; OutputStream out = res.getOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            streamingStarted = true;
+                            out.write(buf, 0, n);
+                            out.flush();
+                            appendTail(tailCapture, buf, n);
+                        }
+                    }
+                } else {
+                    conn.disconnect();
                 }
                 usageStatus = statusCode >= 200 && statusCode < 300 ? "OK" : "HTTP_" + statusCode;
             } catch (IOException ex) {
+                conn.disconnect();
                 usageStatus = "STREAM_ERROR";
                 LOG.warn("LLM proxy stream failed for {}: {}", target.modelId(), ex.getMessage());
                 if (!streamingStarted && !res.isCommitted()) {
@@ -148,19 +168,17 @@ public class LlmProxyController {
                 }
             }
         } catch (BusinessException ex) {
+            if (conn != null) {
+                conn.disconnect();
+            }
             if (usageStatus == null) {
                 usageStatus = ex.errorCode().code();
             }
             throw ex;
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            if (usageStatus == null) {
-                usageStatus = "INTERRUPTED";
-            }
-            if (!res.isCommitted()) {
-                throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Proxy request interrupted");
-            }
         } catch (Exception ex) {
+            if (conn != null) {
+                conn.disconnect();
+            }
             if (usageStatus == null) {
                 usageStatus = "UPSTREAM_ERROR";
             }

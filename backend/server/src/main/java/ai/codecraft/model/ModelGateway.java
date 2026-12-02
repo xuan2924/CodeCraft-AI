@@ -10,8 +10,16 @@ import ai.codecraft.model.ModelDtos.TestConnectionResult;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.exception.HttpException;
+import dev.langchain4j.exception.TimeoutException;
+import dev.langchain4j.http.client.HttpClient;
 import dev.langchain4j.http.client.HttpClientBuilder;
-import dev.langchain4j.http.client.jdk.JdkHttpClient;
+import dev.langchain4j.http.client.HttpMethod;
+import dev.langchain4j.http.client.HttpRequest;
+import dev.langchain4j.http.client.SuccessfulHttpResponse;
+import dev.langchain4j.http.client.sse.ServerSentEventListener;
+import dev.langchain4j.http.client.sse.ServerSentEventListenerUtils;
+import dev.langchain4j.http.client.sse.ServerSentEventParser;
 import dev.langchain4j.model.anthropic.AnthropicStreamingChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
@@ -23,13 +31,21 @@ import dev.langchain4j.model.openai.OpenAiResponsesStreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.output.TokenUsage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URI;
-import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -39,25 +55,25 @@ import org.slf4j.helpers.NOPLogger;
 import org.springframework.stereotype.Service;
 
 /**
- * Multi-protocol streaming LLM gateway backed by ONE shared HTTP/2 HttpClient pool.
- * Eliminates per-call TLS handshakes, disables blind POST retries on timeout, and records token usage.
+ * Multi-protocol streaming LLM gateway using SSRF-validated, DNS-pinned HTTP/HTTPS connections.
+ * Prevents DNS rebinding TOCTOU, disables redirects and blind POST retries on timeout, and records token usage.
  */
 @Service
 public class ModelGateway {
     private static final Logger LOG = LoggerFactory.getLogger(ModelGateway.class);
 
-    private final HttpClient sharedHttpClient;
     private final SsrfGuard ssrfGuard;
     private final ModelConfigService configService;
+    private final ExecutorService virtualExecutor;
     private final Duration connectTimeout;
     private final Duration readTimeout;
     private final Semaphore concurrencyGate;
 
-    public ModelGateway(HttpClient sharedHttpClient, SsrfGuard ssrfGuard,
-                        ModelConfigService configService, AppProperties properties) {
-        this.sharedHttpClient = sharedHttpClient;
+    public ModelGateway(SsrfGuard ssrfGuard, ModelConfigService configService,
+                        AppProperties properties, ExecutorService virtualExecutor) {
         this.ssrfGuard = ssrfGuard;
         this.configService = configService;
+        this.virtualExecutor = virtualExecutor;
         var llm = properties.llm();
         this.connectTimeout = llm != null && llm.connectTimeout() != null ? llm.connectTimeout() : Duration.ofSeconds(15);
         this.readTimeout = llm != null && llm.readTimeout() != null ? llm.readTimeout() : Duration.ofSeconds(120);
@@ -151,6 +167,9 @@ public class ModelGateway {
         } catch (Exception ex) {
             long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             recordQuietly(userId, exerciseId, source, target, null, totalMs, "ERROR");
+            if (ex.getCause() instanceof BusinessException be) {
+                throw be;
+            }
             String msg = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
             LOG.warn("LLM call failed for model {}: {}", target.modelId(), msg);
             throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Model call failed: " + (msg == null ? "timeout/error" : msg));
@@ -176,12 +195,14 @@ public class ModelGateway {
     }
 
     private StreamingChatModel buildClient(ModelTarget target, int maxOut) {
-        String baseUrl = ssrfGuard.validateBaseUrl(target.baseUrl()).toString();
-        HttpClientBuilder pooled = new PooledJdkHttpClientBuilder(sharedHttpClient, connectTimeout, readTimeout);
+        SsrfGuard.ValidatedEndpoint endpoint = ssrfGuard.validateAndResolve(target.baseUrl());
+        String baseUrl = endpoint.uri().toString();
+        HttpClientBuilder pinned = new PinnedHttpClientBuilder(
+            ssrfGuard, endpoint, connectTimeout, readTimeout, virtualExecutor);
         return switch (target.protocol()) {
-            case ANTHROPIC -> buildAnthropic(target, maxOut, baseUrl, pooled);
-            case OPENAI_RESPONSES -> buildOpenAiResponses(target, maxOut, baseUrl, pooled);
-            case OPENAI_CHAT -> buildOpenAiChat(target, maxOut, baseUrl, pooled);
+            case ANTHROPIC -> buildAnthropic(target, maxOut, baseUrl, pinned);
+            case OPENAI_RESPONSES -> buildOpenAiResponses(target, maxOut, baseUrl, pinned);
+            case OPENAI_CHAT -> buildOpenAiChat(target, maxOut, baseUrl, pinned);
         };
     }
 
@@ -309,16 +330,26 @@ public class ModelGateway {
         }
     }
 
-    /** Wraps the singleton JVM HttpClient so LangChain4j reuses HTTP/2 TCP/TLS connections across calls. */
-    private static final class PooledJdkHttpClientBuilder implements HttpClientBuilder {
-        private final HttpClient delegate;
+    /** Builds a LangChain4j HttpClient pinned strictly to the pre-resolved IP address in ValidatedEndpoint. */
+    private static final class PinnedHttpClientBuilder implements HttpClientBuilder {
+        private final SsrfGuard ssrfGuard;
+        private final SsrfGuard.ValidatedEndpoint endpoint;
+        private final ExecutorService executor;
         private Duration connectTimeout;
         private Duration readTimeout;
 
-        PooledJdkHttpClientBuilder(HttpClient delegate, Duration connectTimeout, Duration readTimeout) {
-            this.delegate = delegate;
+        PinnedHttpClientBuilder(
+            SsrfGuard ssrfGuard,
+            SsrfGuard.ValidatedEndpoint endpoint,
+            Duration connectTimeout,
+            Duration readTimeout,
+            ExecutorService executor
+        ) {
+            this.ssrfGuard = ssrfGuard;
+            this.endpoint = endpoint;
             this.connectTimeout = connectTimeout;
             this.readTimeout = readTimeout;
+            this.executor = executor;
         }
 
         @Override
@@ -348,33 +379,143 @@ public class ModelGateway {
         }
 
         @Override
-        public dev.langchain4j.http.client.HttpClient build() {
-            return JdkHttpClient.builder()
-                .httpClientBuilder(new PrebuiltHttpClientBuilder(delegate))
-                .connectTimeout(connectTimeout)
-                .readTimeout(readTimeout)
-                .build();
+        public HttpClient build() {
+            return new PinnedLangChainHttpClient(ssrfGuard, endpoint, connectTimeout, readTimeout, executor);
         }
     }
 
-    /** Adapter that hands back the shared HttpClient instance when JdkHttpClient calls builder.build(). */
-    private static final class PrebuiltHttpClientBuilder implements HttpClient.Builder {
-        private final HttpClient shared;
+    /** LangChain4j HttpClient executing synchronous and SSE requests over {@link SsrfGuard#openPinnedConnection}. */
+    private static final class PinnedLangChainHttpClient implements HttpClient {
+        private final SsrfGuard ssrfGuard;
+        private final SsrfGuard.ValidatedEndpoint endpoint;
+        private final Duration connectTimeout;
+        private final Duration readTimeout;
+        private final ExecutorService executor;
 
-        PrebuiltHttpClientBuilder(HttpClient shared) {
-            this.shared = shared;
+        PinnedLangChainHttpClient(
+            SsrfGuard ssrfGuard,
+            SsrfGuard.ValidatedEndpoint endpoint,
+            Duration connectTimeout,
+            Duration readTimeout,
+            ExecutorService executor
+        ) {
+            this.ssrfGuard = ssrfGuard;
+            this.endpoint = endpoint;
+            this.connectTimeout = connectTimeout;
+            this.readTimeout = readTimeout;
+            this.executor = executor;
         }
 
-        @Override public HttpClient.Builder cookieHandler(java.net.CookieHandler c) { return this; }
-        @Override public HttpClient.Builder connectTimeout(Duration d) { return this; }
-        @Override public HttpClient.Builder sslContext(javax.net.ssl.SSLContext s) { return this; }
-        @Override public HttpClient.Builder sslParameters(javax.net.ssl.SSLParameters p) { return this; }
-        @Override public HttpClient.Builder executor(java.util.concurrent.Executor e) { return this; }
-        @Override public HttpClient.Builder followRedirects(HttpClient.Redirect r) { return this; }
-        @Override public HttpClient.Builder version(HttpClient.Version v) { return this; }
-        @Override public HttpClient.Builder priority(int p) { return this; }
-        @Override public HttpClient.Builder proxy(java.net.ProxySelector ps) { return this; }
-        @Override public HttpClient.Builder authenticator(java.net.Authenticator a) { return this; }
-        @Override public HttpClient build() { return shared; }
+        @Override
+        public SuccessfulHttpResponse execute(HttpRequest request) {
+            HttpURLConnection conn = null;
+            try {
+                conn = openAndSend(request);
+                int status = conn.getResponseCode();
+                Map<String, List<String>> headers = copyHeaders(conn);
+                byte[] body = readStream(status >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                if (status < 200 || status >= 300) {
+                    throw new HttpException(status, new String(body, StandardCharsets.UTF_8));
+                }
+                return SuccessfulHttpResponse.builder()
+                    .statusCode(status)
+                    .headers(headers)
+                    .body(body)
+                    .build();
+            } catch (SocketTimeoutException ex) {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                throw new TimeoutException(ex);
+            } catch (IOException ex) {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                throw new UncheckedIOException(ex);
+            }
+        }
+
+        @Override
+        public void execute(HttpRequest request, ServerSentEventParser parser, ServerSentEventListener listener) {
+            executor.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = openAndSend(request);
+                    int status = conn.getResponseCode();
+                    Map<String, List<String>> headers = copyHeaders(conn);
+                    if (status < 200 || status >= 300) {
+                        byte[] errBytes = readStream(conn.getErrorStream());
+                        conn.disconnect();
+                        HttpException httpEx = new HttpException(status, new String(errBytes, StandardCharsets.UTF_8));
+                        ServerSentEventListenerUtils.ignoringExceptions(() -> listener.onError(httpEx));
+                        return;
+                    }
+                    SuccessfulHttpResponse openResp = SuccessfulHttpResponse.builder()
+                        .statusCode(status)
+                        .headers(headers)
+                        .build();
+                    ServerSentEventListenerUtils.ignoringExceptions(() -> listener.onOpen(openResp));
+                    try (InputStream in = conn.getInputStream()) {
+                        parser.parse(in, listener);
+                    }
+                    ServerSentEventListenerUtils.ignoringExceptions(listener::onClose);
+                } catch (Throwable t) {
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                    Throwable mapped = t instanceof SocketTimeoutException ? new TimeoutException(t) : t;
+                    ServerSentEventListenerUtils.ignoringExceptions(() -> listener.onError(mapped));
+                }
+            });
+        }
+
+        private HttpURLConnection openAndSend(HttpRequest request) throws IOException {
+            HttpURLConnection conn = ssrfGuard.openPinnedConnection(
+                endpoint, URI.create(request.url()), connectTimeout, readTimeout);
+            conn.setRequestMethod(request.method().name());
+            if (request.headers() != null) {
+                for (Map.Entry<String, List<String>> entry : request.headers().entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        for (String val : entry.getValue()) {
+                            if (val != null) {
+                                conn.addRequestProperty(entry.getKey(), val);
+                            }
+                        }
+                    }
+                }
+            }
+            String body = request.body();
+            if (body != null) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bytes);
+                }
+            } else if (request.method() == HttpMethod.POST) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(0);
+            }
+            return conn;
+        }
+
+        private static Map<String, List<String>> copyHeaders(HttpURLConnection conn) {
+            Map<String, List<String>> copied = new LinkedHashMap<>();
+            conn.getHeaderFields().forEach((name, values) -> {
+                if (name != null && values != null) {
+                    copied.put(name, List.copyOf(values));
+                }
+            });
+            return copied;
+        }
+
+        private static byte[] readStream(InputStream in) throws IOException {
+            if (in == null) {
+                return new byte[0];
+            }
+            try (InputStream stream = in) {
+                return stream.readAllBytes();
+            }
+        }
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CheckCircle2, Clock, Play, XCircle } from '@lucide/vue';
+import { CheckCircle2, Clock, MinusCircle, Play, XCircle } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import type { TestRunItem } from '@/lib/types';
 
@@ -21,6 +21,13 @@ function badgeClass(state: TestRunItem['state']): string {
   if (state === 'RUNNING') return 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40';
   return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
 }
+
+function formatDuration(ms: number | null | undefined, running = false): string {
+  if (running || ms === null || ms === undefined || !Number.isFinite(ms)) {
+    return '-';
+  }
+  return `${ms} ms`;
+}
 </script>
 
 <template>
@@ -40,6 +47,8 @@ function badgeClass(state: TestRunItem['state']): string {
         <button
           v-for="r in runs"
           :key="r.id"
+          type="button"
+          :aria-current="activeRun?.id === r.id ? 'true' : undefined"
           class="flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-left transition"
           :class="activeRun?.id === r.id ? 'border-indigo-500/60 bg-slate-800/90' : 'border-transparent hover:bg-slate-900'"
           @click="selectedId = r.id"
@@ -73,7 +82,7 @@ function badgeClass(state: TestRunItem['state']): string {
           </span>
           <span class="flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-indigo-300">
             <Clock class="h-3 w-3" />
-            编译 {{ activeRun.compileMs }} ms · 单测 {{ activeRun.testMs }} ms
+            编译 {{ formatDuration(activeRun.compileMs, activeRun.state === 'RUNNING') }} · 单测 {{ formatDuration(activeRun.testMs, activeRun.state === 'RUNNING') }}
           </span>
         </div>
 
@@ -100,12 +109,18 @@ function badgeClass(state: TestRunItem['state']): string {
           <div
             v-for="c in activeRun.cases"
             :key="c.name"
+            data-testid="test-case-row"
             class="flex items-start justify-between rounded-md border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5"
           >
             <div class="flex items-start gap-2">
               <CheckCircle2
                 v-if="c.status === 'PASSED'"
                 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400"
+              />
+              <MinusCircle
+                v-else-if="c.status === 'SKIPPED'"
+                data-testid="icon-skipped"
+                class="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400"
               />
               <XCircle
                 v-else
@@ -117,13 +132,17 @@ function badgeClass(state: TestRunItem['state']): string {
                 </div>
                 <div
                   v-if="c.message"
-                  class="mt-0.5 font-mono text-[11px] text-rose-300"
+                  class="mt-0.5 font-mono text-[11px]"
+                  :class="c.status === 'SKIPPED' ? 'text-slate-400' : 'text-rose-300'"
                 >
                   {{ c.message }}
                 </div>
               </div>
             </div>
-            <span class="shrink-0 font-mono text-[11px] text-slate-400">{{ c.durationMs }} ms</span>
+            <span
+              data-testid="case-duration"
+              class="shrink-0 font-mono text-[11px] text-slate-400"
+            >{{ formatDuration(c.durationMs, activeRun.state === 'RUNNING') }}</span>
           </div>
         </div>
 

@@ -61,17 +61,24 @@ type managedContainer struct {
 	lastUsed    time.Time
 }
 
+type dockerNetworkClient interface {
+	NetworkInspect(ctx context.Context, networkID string, options network.InspectOptions) (network.Inspect, error)
+	NetworkCreate(ctx context.Context, name string, options network.CreateOptions) (network.CreateResponse, error)
+}
+
 // DockerPool manages per-exercise L2 offline hot-test containers and static-internal resident dev containers.
 type DockerPool struct {
 	cfg    Config
 	cli    *client.Client
+	netCli dockerNetworkClient
 	sem    chan struct{}
 	stopCh chan struct{}
 
-	mu         sync.Mutex
-	testPool   map[string]*managedContainer
-	devPool    map[string]*managedContainer
-	dockerUp   bool
+	netMu    sync.Mutex
+	mu       sync.Mutex
+	testPool map[string]*managedContainer
+	devPool  map[string]*managedContainer
+	dockerUp bool
 }
 
 func NewDockerPool(ctx context.Context, cfg Config) (*DockerPool, error) {
@@ -104,6 +111,7 @@ func NewDockerPool(ctx context.Context, cfg Config) (*DockerPool, error) {
 	p := &DockerPool{
 		cfg:      cfg,
 		cli:      cli,
+		netCli:   cli,
 		sem:      make(chan struct{}, cfg.MaxContainers),
 		stopCh:   make(chan struct{}),
 		testPool: make(map[string]*managedContainer),
@@ -112,6 +120,9 @@ func NewDockerPool(ctx context.Context, cfg Config) (*DockerPool, error) {
 	if _, err := cli.Ping(ctx); err == nil {
 		p.dockerUp = true
 		p.cleanupManagedContainers(ctx)
+		if netErr := p.ensureInternalNetwork(ctx); netErr != nil {
+			log.Printf("ensure internal network %q failed at startup: %v", cfg.InternalNetwork, netErr)
+		}
 	} else {
 		log.Printf("docker daemon unreachable at startup (%v); pool will retry lazily", err)
 	}
@@ -373,6 +384,9 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, problem
 	}
 	p.mu.Unlock()
 
+	if err := p.ensureInternalNetwork(ctx); err != nil {
+		return nil, err
+	}
 	if err := p.acquireSlot(ctx); err != nil {
 		return nil, err
 	}
@@ -417,6 +431,54 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, problem
 	p.devPool[exerciseID] = mc
 	p.mu.Unlock()
 	return mc, nil
+}
+
+func (p *DockerPool) ensureInternalNetwork(ctx context.Context) error {
+	netName := strings.TrimSpace(p.cfg.InternalNetwork)
+	if netName == "" {
+		return fmt.Errorf("internal network name is required")
+	}
+	if netName == "none" {
+		return nil
+	}
+	netCli := p.netCli
+	if netCli == nil && p.cli != nil {
+		netCli = p.cli
+	}
+	if netCli == nil {
+		return fmt.Errorf("docker network client unavailable")
+	}
+
+	p.netMu.Lock()
+	defer p.netMu.Unlock()
+
+	info, err := netCli.NetworkInspect(ctx, netName, network.InspectOptions{})
+	if err == nil {
+		if !info.Internal {
+			return fmt.Errorf("docker network %q exists with internal=false; refusing to attach dev container", netName)
+		}
+		return nil
+	}
+	if !client.IsErrNotFound(err) {
+		return fmt.Errorf("inspect internal network %q: %w", netName, err)
+	}
+
+	_, createErr := netCli.NetworkCreate(ctx, netName, network.CreateOptions{
+		Driver:   "bridge",
+		Internal: true,
+		Labels:   map[string]string{labelManaged: "true"},
+	})
+	if createErr != nil {
+		// Handle concurrent creation by another process/goroutine
+		if retryInfo, inspectErr := netCli.NetworkInspect(ctx, netName, network.InspectOptions{}); inspectErr == nil {
+			if !retryInfo.Internal {
+				return fmt.Errorf("docker network %q exists with internal=false; refusing to attach dev container", netName)
+			}
+			return nil
+		}
+		return fmt.Errorf("create internal network %q: %w", netName, createErr)
+	}
+	return nil
 }
 
 func (p *DockerPool) containerResources(problemID, kind string) container.Resources {

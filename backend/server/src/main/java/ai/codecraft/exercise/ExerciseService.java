@@ -2,6 +2,7 @@ package ai.codecraft.exercise;
 
 import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.common.AppConfig;
+import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.exercise.ExerciseDtos.BatchChangeItem;
@@ -24,6 +25,7 @@ import ai.codecraft.exercise.ExerciseDtos.TestRunView;
 import ai.codecraft.exercise.ExerciseDtos.UpdateSettingsRequest;
 import ai.codecraft.model.ModelConfigService;
 import ai.codecraft.model.ProxyTokenService;
+import ai.codecraft.redis.ControlBus;
 import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
@@ -48,6 +50,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,10 +69,55 @@ public class ExerciseService {
     private final SandboxGateway sandbox;
     private final RedisStateService redis;
     private final SseHub sseHub;
+    private final ControlBus controlBus;
     private final ModelConfigService modelConfigs;
     private final ProxyTokenService proxyTokens;
     private final ExecutorService virtualExecutor;
     private final ObjectMapper mapper;
+    private final AppProperties properties;
+
+    @Autowired
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ControlBus controlBus,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this.jdbc = jdbc;
+        this.problems = problems;
+        this.sandbox = sandbox;
+        this.redis = redis;
+        this.sseHub = sseHub;
+        this.controlBus = controlBus;
+        this.modelConfigs = modelConfigs;
+        this.proxyTokens = proxyTokens;
+        this.virtualExecutor = virtualExecutor;
+        this.mapper = mapper;
+        this.properties = properties;
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, properties);
+    }
 
     public ExerciseService(
         JdbcClient jdbc,
@@ -82,15 +130,8 @@ public class ExerciseService {
         ExecutorService virtualExecutor,
         ObjectMapper mapper
     ) {
-        this.jdbc = jdbc;
-        this.problems = problems;
-        this.sandbox = sandbox;
-        this.redis = redis;
-        this.sseHub = sseHub;
-        this.modelConfigs = modelConfigs;
-        this.proxyTokens = proxyTokens;
-        this.virtualExecutor = virtualExecutor;
-        this.mapper = mapper;
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, null);
     }
 
     public List<ExerciseView> list(UserSession user) {
@@ -141,6 +182,24 @@ public class ExerciseService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "problemId is required");
         }
         ProblemCatalog.ProblemDefinition def = problems.require(req.problemId().trim());
+
+        // Lock user row inside transaction to serialize concurrent exercise creation per user
+        jdbc.sql("SELECT id FROM users WHERE id = ? FOR UPDATE")
+            .param(user.userId())
+            .query(UUID.class)
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "User not found"));
+
+        int maxUnfinished = properties.maxUnfinishedExercises();
+        Integer unfinished = jdbc.sql("SELECT count(*) FROM exercises WHERE user_id = ? AND state <> 'ENDED'")
+            .param(user.userId())
+            .query(Integer.class)
+            .single();
+        if (unfinished != null && unfinished >= maxUnfinished) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                "Maximum unfinished exercises limit reached (" + maxUnfinished + ")");
+        }
+
         UUID id = UUID.randomUUID();
         String nodeId = sandbox.pickNodeId();
         UUID modelId = req.selectedModelId();
@@ -215,6 +274,7 @@ public class ExerciseService {
             .update();
         AppConfig.afterCommit(() -> {
             redis.enqueueReport(exerciseId, user.userId());
+            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ENDED", "stage", ex.stage(), "reportState", "QUEUED"));
         });
         return requireOwned(user.userId(), exerciseId);
@@ -227,6 +287,7 @@ public class ExerciseService {
         jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, user.userId()).update();
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
+            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             try {
                 sandbox.deleteWorkspace(ex.sandboxNodeId(), exerciseId.toString());
             } catch (Exception ignored) {
@@ -261,6 +322,7 @@ public class ExerciseService {
         long expected = expectedGeneration != null ? expectedGeneration : redis.currentGeneration(exerciseId);
         var lease = redis.takeoverControl(exerciseId, user.userId(), expected);
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
+        controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());
     }
 
@@ -402,64 +464,78 @@ public class ExerciseService {
 
         CompletableFuture<TestRunView> doneFuture = new CompletableFuture<>();
         virtualExecutor.execute(() -> {
-            StringBuilder output = new StringBuilder();
-            TestSummary[] summaryHolder = new TestSummary[1];
-            String[] errorHolder = new String[1];
             try {
-                RunTestRequest grpcReq = RunTestRequest.newBuilder()
-                    .setExerciseId(ex.id().toString())
-                    .setExecutionId(runId.toString())
-                    .setProblemId(ex.problemId())
-                    .setTarget(target)
-                    .setExpectedRevision(Math.max(0L, expectedRev))
-                    .setFenceEpoch(Math.max(0L, fenceEpoch))
-                    .build();
-                sandbox.runTest(ex.sandboxNodeId(), grpcReq, ev -> {
-                    switch (ev.getType()) {
-                        case "OUTPUT" -> {
-                            String chunk = ev.getData().toString(StandardCharsets.UTF_8);
-                            appendBounded(output, chunk);
-                            sseHub.broadcast(ex.id(), "test_output", Map.of("runId", runId, "chunk", chunk));
+                StringBuilder output = new StringBuilder();
+                TestSummary[] summaryHolder = new TestSummary[1];
+                String[] errorHolder = new String[1];
+                try {
+                    RunTestRequest grpcReq = RunTestRequest.newBuilder()
+                        .setExerciseId(ex.id().toString())
+                        .setExecutionId(runId.toString())
+                        .setProblemId(ex.problemId())
+                        .setTarget(target)
+                        .setExpectedRevision(Math.max(0L, expectedRev))
+                        .setFenceEpoch(Math.max(0L, fenceEpoch))
+                        .build();
+                    sandbox.runTest(ex.sandboxNodeId(), grpcReq, ev -> {
+                        switch (ev.getType()) {
+                            case "OUTPUT" -> {
+                                String chunk = ev.getData().toString(StandardCharsets.UTF_8);
+                                appendBounded(output, chunk);
+                                sseHub.broadcast(ex.id(), "test_output", Map.of("runId", runId, "chunk", chunk));
+                            }
+                            case "TEST_DONE" -> summaryHolder[0] = ev.getTestSummary();
+                            case "ERROR" -> errorHolder[0] = ev.getErrorMessage();
+                            default -> { }
                         }
-                        case "TEST_DONE" -> summaryHolder[0] = ev.getTestSummary();
-                        case "ERROR" -> errorHolder[0] = ev.getErrorMessage();
-                        default -> { }
-                    }
-                });
-            } catch (Exception exErr) {
-                errorHolder[0] = exErr.getMessage();
+                    });
+                } catch (Exception exErr) {
+                    errorHolder[0] = exErr.getMessage();
+                }
+
+                TestSummary sum = summaryHolder[0];
+                String state = sum != null ? sum.getState() : "ERROR";
+                int passed = sum != null ? sum.getPassed() : 0;
+                int failed = sum != null ? sum.getFailed() : 0;
+                int errors = sum != null ? sum.getErrors() : 1;
+                int skipped = sum != null ? sum.getSkipped() : 0;
+                long compileMs = sum != null ? sum.getCompileMs() : 0L;
+                long testMs = sum != null ? sum.getTestMs() : 0L;
+                long actualRev = sum != null && sum.getRevision() > 0 ? sum.getRevision() : rev;
+                if (errorHolder[0] != null && !errorHolder[0].isBlank()) {
+                    appendBounded(output, "\n" + errorHolder[0]);
+                }
+                List<CompileErrorView> compErrs = sum == null ? List.of() : sum.getCompileErrorsList().stream()
+                    .map(c -> new CompileErrorView(c.getFile(), c.getLine(), c.getColumn(), c.getMessage())).toList();
+                List<TestCaseView> cases = sum == null ? List.of() : sum.getCasesList().stream()
+                    .map(c -> new TestCaseView(c.getName(), c.getStatus(), c.getMessage(), c.getDurationMs())).toList();
+
+                jdbc.sql("""
+                    UPDATE test_runs
+                    SET revision=?, state=?, passed_count=?, failed_count=?, error_count=?, skipped_count=?,
+                        compile_ms=?, test_ms=?, compile_errors_json=?::jsonb, cases_json=?::jsonb, output=?, finished_at=now()
+                    WHERE id=?
+                    """)
+                    .params(actualRev, state, passed, failed, errors, skipped, compileMs, testMs,
+                        AppConfig.toJson(mapper, compErrs), AppConfig.toJson(mapper, cases), output.toString(), runId)
+                    .update();
+
+                TestRunView finished = findTestRun(runId);
+                try {
+                    sseHub.broadcast(ex.id(), "test_finished", finished);
+                } catch (Exception broadcastEx) {
+                    LOG.warn("Failed to broadcast test_finished for run {}: {}", runId, broadcastEx.getMessage());
+                }
+                doneFuture.complete(finished);
+            } catch (Throwable t) {
+                LOG.error("Test run {} failed during completion", runId, t);
+                doneFuture.completeExceptionally(t);
+            } finally {
+                if (!doneFuture.isDone()) {
+                    doneFuture.completeExceptionally(
+                        new IllegalStateException("Test run " + runId + " terminated without completion"));
+                }
             }
-
-            TestSummary sum = summaryHolder[0];
-            String state = sum != null ? sum.getState() : "ERROR";
-            int passed = sum != null ? sum.getPassed() : 0;
-            int failed = sum != null ? sum.getFailed() : 0;
-            int errors = sum != null ? sum.getErrors() : (sum == null ? 1 : 0);
-            int skipped = sum != null ? sum.getSkipped() : 0;
-            long compileMs = sum != null ? sum.getCompileMs() : 0L;
-            long testMs = sum != null ? sum.getTestMs() : 0L;
-            long actualRev = sum != null && sum.getRevision() > 0 ? sum.getRevision() : rev;
-            if (errorHolder[0] != null && !errorHolder[0].isBlank()) {
-                appendBounded(output, "\n" + errorHolder[0]);
-            }
-            List<CompileErrorView> compErrs = sum == null ? List.of() : sum.getCompileErrorsList().stream()
-                .map(c -> new CompileErrorView(c.getFile(), c.getLine(), c.getColumn(), c.getMessage())).toList();
-            List<TestCaseView> cases = sum == null ? List.of() : sum.getCasesList().stream()
-                .map(c -> new TestCaseView(c.getName(), c.getStatus(), c.getMessage(), c.getDurationMs())).toList();
-
-            jdbc.sql("""
-                UPDATE test_runs
-                SET revision=?, state=?, passed_count=?, failed_count=?, error_count=?, skipped_count=?,
-                    compile_ms=?, test_ms=?, compile_errors_json=?::jsonb, cases_json=?::jsonb, output=?, finished_at=now()
-                WHERE id=?
-                """)
-                .params(actualRev, state, passed, failed, errors, skipped, compileMs, testMs,
-                    AppConfig.toJson(mapper, compErrs), AppConfig.toJson(mapper, cases), output.toString(), runId)
-                .update();
-
-            TestRunView finished = findTestRun(runId);
-            sseHub.broadcast(ex.id(), "test_finished", finished);
-            doneFuture.complete(finished);
         });
 
         if (waitDone) {
