@@ -2,6 +2,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { renderSafeMarkdown } from '@/lib/markdown';
 
+const THROTTLE_MS = 50;
+
 const props = defineProps<{
   content: string;
   streaming?: boolean;
@@ -9,39 +11,69 @@ const props = defineProps<{
 
 const html = ref<string>(renderSafeMarkdown(props.content));
 let rafId: number | null = null;
-let lastRenderAt = 0;
+let lastRenderAt = performance.now();
 
-function scheduleRender(src: string) {
+function cancelPendingRaf() {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+}
+
+function flushRender(src: string) {
+  cancelPendingRaf();
+  lastRenderAt = performance.now();
+  html.value = renderSafeMarkdown(src);
+}
+
+function tick() {
+  rafId = null;
   if (!props.streaming) {
-    html.value = renderSafeMarkdown(src);
+    flushRender(props.content);
     return;
   }
   const now = performance.now();
-  if (now - lastRenderAt >= 50) {
+  if (now - lastRenderAt >= THROTTLE_MS) {
     lastRenderAt = now;
-    html.value = renderSafeMarkdown(src);
+    html.value = renderSafeMarkdown(props.content);
     return;
   }
-  if (rafId !== null) return;
-  rafId = requestAnimationFrame(() => {
-    rafId = null;
-    lastRenderAt = performance.now();
-    html.value = renderSafeMarkdown(props.content);
-  });
+  rafId = requestAnimationFrame(tick);
 }
 
-watch(() => props.content, scheduleRender);
-
-onBeforeUnmount(() => {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
+function scheduleRender(src: string) {
+  if (!props.streaming) {
+    flushRender(src);
+    return;
   }
-});
+  const now = performance.now();
+  if (now - lastRenderAt >= THROTTLE_MS) {
+    flushRender(src);
+    return;
+  }
+  if (rafId === null) {
+    rafId = requestAnimationFrame(tick);
+  }
+}
+
+watch(
+  () => [props.content, props.streaming] as const,
+  ([nextContent, nextStreaming], [, prevStreaming]) => {
+    if (!nextStreaming && prevStreaming) {
+      flushRender(nextContent);
+      return;
+    }
+    scheduleRender(nextContent);
+  },
+);
+
+onBeforeUnmount(cancelPendingRaf);
 </script>
 
 <template>
   <div
     class="cc-prose text-sm text-slate-200"
+    aria-live="polite"
     v-html="html"
   />
 </template>

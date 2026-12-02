@@ -4,6 +4,8 @@ import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -12,8 +14,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamOffset;
 import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -84,6 +88,25 @@ public class RedisStateService {
         redis.call('EXPIRE', KEYS[1], ttlSec)
         return 1
         """, Long.class);
+
+    private static final DefaultRedisScript<List> XAUTOCLAIM_SCRIPT = new DefaultRedisScript<>("""
+        local res = redis.call('XAUTOCLAIM', KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), '0-0', 'COUNT', tonumber(ARGV[4]))
+        local out = {}
+        local entries = res[2]
+        if entries then
+            for _, item in ipairs(entries) do
+                if item and item[1] and item[2] then
+                    local fields = item[2]
+                    table.insert(out, item[1])
+                    table.insert(out, tostring(#fields))
+                    for _, v in ipairs(fields) do
+                        table.insert(out, v)
+                    end
+                end
+            end
+        end
+        return out
+        """, List.class);
 
     private final StringRedisTemplate redis;
     private final Clock clock;
@@ -219,21 +242,83 @@ public class RedisStateService {
 
     public void ensureReportStreamGroup() {
         try {
-            redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.latest(), REPORT_GROUP);
-        } catch (Exception ignored) {
-            // Group already exists or stream created lazily
+            redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.from("0-0"), REPORT_GROUP);
+        } catch (Exception ex) {
+            if (isBusyGroupError(ex)) {
+                return;
+            }
             if (!Boolean.TRUE.equals(redis.hasKey(REPORT_STREAM))) {
                 var id = redis.opsForStream().add(MapRecord.create(REPORT_STREAM, Map.of("init", "1")));
                 try {
-                    redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.latest(), REPORT_GROUP);
-                } catch (Exception ignored2) {
-                    // ignore
+                    redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.from("0-0"), REPORT_GROUP);
+                } catch (Exception ex2) {
+                    if (!isBusyGroupError(ex2)) {
+                        throw ex2;
+                    }
+                } finally {
+                    if (id != null) {
+                        redis.opsForStream().delete(REPORT_STREAM, id);
+                    }
                 }
-                if (id != null) {
-                    redis.opsForStream().delete(REPORT_STREAM, id);
+            } else {
+                try {
+                    redis.opsForStream().createGroup(REPORT_STREAM, ReadOffset.from("0-0"), REPORT_GROUP);
+                } catch (Exception ex2) {
+                    if (!isBusyGroupError(ex2)) {
+                        throw ex2;
+                    }
                 }
             }
         }
+    }
+
+    public List<MapRecord<String, Object, Object>> claimPendingReports(String consumerName, Duration minIdle, int count) {
+        long minIdleMs = Math.max(0L, minIdle == null ? 0L : minIdle.toMillis());
+        int batchSize = Math.max(1, count);
+        List<?> raw = redis.execute(
+            XAUTOCLAIM_SCRIPT,
+            List.of(REPORT_STREAM),
+            REPORT_GROUP,
+            consumerName,
+            String.valueOf(minIdleMs),
+            String.valueOf(batchSize)
+        );
+        return parseAutoClaimResponse(raw);
+    }
+
+    private static List<MapRecord<String, Object, Object>> parseAutoClaimResponse(List<?> flat) {
+        if (flat == null || flat.isEmpty()) {
+            return List.of();
+        }
+        List<MapRecord<String, Object, Object>> out = new ArrayList<>();
+        int idx = 0;
+        while (idx + 1 < flat.size()) {
+            String id = String.valueOf(flat.get(idx++));
+            int fieldElems = Integer.parseInt(String.valueOf(flat.get(idx++)));
+            if (idx + fieldElems > flat.size()) {
+                break;
+            }
+            Map<Object, Object> body = new LinkedHashMap<>();
+            for (int j = 0; j + 1 < fieldElems; j += 2) {
+                body.put(String.valueOf(flat.get(idx + j)), String.valueOf(flat.get(idx + j + 1)));
+            }
+            idx += fieldElems;
+            if (!id.isBlank()) {
+                out.add(StreamRecords.newRecord().in(REPORT_STREAM).withId(RecordId.of(id)).ofMap(body));
+            }
+        }
+        return out;
+    }
+
+    private static boolean isBusyGroupError(Throwable ex) {
+        Throwable cur = ex;
+        for (int i = 0; i < 8 && cur != null; i++) {
+            if (cur.getMessage() != null && cur.getMessage().contains("BUSYGROUP")) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     public void enqueueReport(UUID exerciseId, UUID userId) {

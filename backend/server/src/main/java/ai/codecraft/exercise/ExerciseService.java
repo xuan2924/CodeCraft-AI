@@ -25,6 +25,7 @@ import ai.codecraft.exercise.ExerciseDtos.TestRunView;
 import ai.codecraft.exercise.ExerciseDtos.UpdateSettingsRequest;
 import ai.codecraft.model.ModelConfigService;
 import ai.codecraft.model.ProxyTokenService;
+import ai.codecraft.redis.ControlBus;
 import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
@@ -67,6 +68,7 @@ public class ExerciseService {
     private final SandboxGateway sandbox;
     private final RedisStateService redis;
     private final SseHub sseHub;
+    private final ControlBus controlBus;
     private final ModelConfigService modelConfigs;
     private final ProxyTokenService proxyTokens;
     private final ExecutorService virtualExecutor;
@@ -81,6 +83,7 @@ public class ExerciseService {
         SandboxGateway sandbox,
         RedisStateService redis,
         SseHub sseHub,
+        ControlBus controlBus,
         ModelConfigService modelConfigs,
         ProxyTokenService proxyTokens,
         ExecutorService virtualExecutor,
@@ -93,6 +96,7 @@ public class ExerciseService {
         this.sandbox = sandbox;
         this.redis = redis;
         this.sseHub = sseHub;
+        this.controlBus = controlBus;
         this.modelConfigs = modelConfigs;
         this.proxyTokens = proxyTokens;
         this.virtualExecutor = virtualExecutor;
@@ -107,14 +111,46 @@ public class ExerciseService {
         SandboxGateway sandbox,
         RedisStateService redis,
         SseHub sseHub,
+        ControlBus controlBus,
         ModelConfigService modelConfigs,
         ProxyTokenService proxyTokens,
         ExecutorService virtualExecutor,
         ObjectMapper mapper,
         AppProperties properties
     ) {
-        this(jdbc, problems, sandbox, redis, sseHub, modelConfigs, proxyTokens, virtualExecutor, mapper, properties,
-            new ExerciseStore(jdbc));
+        this(jdbc, problems, sandbox, redis, sseHub, controlBus, modelConfigs, proxyTokens,
+            virtualExecutor, mapper, properties, new ExerciseStore(jdbc));
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, properties, new ExerciseStore(jdbc));
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
+            modelConfigs, proxyTokens, virtualExecutor, mapper, null, new ExerciseStore(jdbc));
     }
 
     public List<ExerciseView> list(UserSession user) {
@@ -139,7 +175,7 @@ public class ExerciseService {
         }
         ProblemCatalog.ProblemDefinition def = problems.require(req.problemId().trim());
 
-        int maxUnfinished = properties.maxUnfinishedExercises();
+        int maxUnfinished = properties != null ? properties.maxUnfinishedExercises() : 5;
         if (store.countUnfinished(user.userId()) >= maxUnfinished) {
             throw new BusinessException(ErrorCode.CONFLICT,
                 "Maximum unfinished exercises limit reached (" + maxUnfinished + ")");
@@ -212,6 +248,7 @@ public class ExerciseService {
             AppConfig.afterCommit(() -> {
                 redis.releaseControl(exerciseId);
                 redis.enqueueReport(exerciseId, user.userId());
+                controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
                 sseHub.broadcast(exerciseId, "exercise_state",
                     Map.of("state", "ENDED", "stage", res.exercise().stage(), "reportState", "QUEUED"));
             });
@@ -223,6 +260,7 @@ public class ExerciseService {
         ExerciseView ex = store.deleteOwned(user.userId(), exerciseId);
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
+            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             try {
                 sandbox.deleteWorkspace(ex.sandboxNodeId(), exerciseId.toString());
             } catch (Exception ignored) {
@@ -264,6 +302,7 @@ public class ExerciseService {
         requireOwned(user.userId(), exerciseId);
         var lease = redis.takeoverControl(exerciseId, user.userId());
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
+        controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());
     }
 

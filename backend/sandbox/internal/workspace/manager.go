@@ -122,6 +122,9 @@ func NewManager(dataDir, problemsDir string) (*Manager, error) {
 	if err := os.MkdirAll(filepath.Join(dataDir, "meta"), 0o750); err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "git"), 0o750); err != nil {
+		return nil, err
+	}
 	m := &Manager{
 		dataDir:     dataDir,
 		problemsDir: problemsDir,
@@ -192,6 +195,13 @@ func (m *Manager) WorkspaceDir(exerciseID string) (string, error) {
 	return filepath.Join(m.dataDir, "workspaces", exerciseID), nil
 }
 
+func (m *Manager) gitDir(exerciseID string) (string, error) {
+	if !isSafeID(exerciseID) {
+		return "", ErrInvalidPath
+	}
+	return filepath.Join(m.dataDir, "git", exerciseID+".git"), nil
+}
+
 func (m *Manager) loadProblems() error {
 	entries, err := os.ReadDir(m.problemsDir)
 	if err != nil {
@@ -239,15 +249,20 @@ func (m *Manager) Create(exerciseID, problemID string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	gitDir, err := m.gitDir(exerciseID)
+	if err != nil {
+		return nil, err
+	}
 	starterDir := filepath.Join(m.problemsDir, problemID, "starter")
 	if _, err := os.Stat(starterDir); err != nil {
 		return nil, fmt.Errorf("%w: starter for %s", ErrNotFound, problemID)
 	}
 	_ = os.RemoveAll(wsDir)
+	_ = os.RemoveAll(gitDir)
 	if err := copyDir(starterDir, wsDir); err != nil {
 		return nil, err
 	}
-	if err := initGitRepo(wsDir); err != nil {
+	if err := initGitRepo(gitDir, wsDir); err != nil {
 		return nil, err
 	}
 	if err := m.writeMeta(exerciseID, spec.ID); err != nil {
@@ -284,8 +299,15 @@ func (m *Manager) Delete(exerciseID string) error {
 	if err != nil {
 		return err
 	}
+	gitDir, err := m.gitDir(exerciseID)
+	if err != nil {
+		return err
+	}
 	if err := os.Remove(m.metaPath(exerciseID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove workspace metadata: %w", err)
+	}
+	if err := os.RemoveAll(gitDir); err != nil {
+		return fmt.Errorf("remove workspace git dir: %w", err)
 	}
 	return os.RemoveAll(wsDir)
 }
@@ -390,6 +412,10 @@ func (m *Manager) ApplyBatch(
 		return nil, false, err
 	}
 	wsDir, err := m.WorkspaceDir(exerciseID)
+	if err != nil {
+		return nil, false, err
+	}
+	gitDir, err := m.gitDir(exerciseID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -538,7 +564,7 @@ func (m *Manager) ApplyBatch(
 		if msg == "" {
 			msg = fmt.Sprintf("rev %d", st.revision)
 		}
-		m.git.EnqueueCommit(exerciseID, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, msg))
+		m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, msg))
 	}
 	return snapshotFromState(exerciseID, st), changed, nil
 }
@@ -560,6 +586,10 @@ func (m *Manager) SyncExternalChanges(exerciseID, source string) (uint64, []stri
 		return 0, nil, err
 	}
 	wsDir, err := m.WorkspaceDir(exerciseID)
+	if err != nil {
+		return 0, nil, err
+	}
+	gitDir, err := m.gitDir(exerciseID)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -587,7 +617,7 @@ func (m *Manager) SyncExternalChanges(exerciseID, source string) (uint64, []stri
 	sort.Strings(changed)
 	if len(changed) > 0 {
 		st.revision++
-		m.git.EnqueueCommit(exerciseID, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, source))
+		m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, source))
 	}
 	return st.revision, changed, nil
 }
@@ -692,6 +722,10 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 	if err != nil {
 		return nil, "", 0, err
 	}
+	gitDir, err := m.gitDir(exerciseID)
+	if err != nil {
+		return nil, "", 0, err
+	}
 	_ = m.git.Flush(exerciseID)
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -699,7 +733,7 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 	if limit == 0 || limit > 100 {
 		limit = 30
 	}
-	raw, err := runGit(wsDir, "log", "-n", strconv.Itoa(int(limit)), "--pretty=format:%H\t%at\t%s")
+	raw, err := runGit(gitDir, wsDir, "log", "-n", strconv.Itoa(int(limit)), "--pretty=format:%H\t%at\t%s")
 	if err != nil {
 		return nil, "", st.revision, err
 	}
@@ -725,7 +759,7 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 		if !isHexHash(commitHash) {
 			return nil, "", st.revision, ErrInvalidPath
 		}
-		diff, err = runGit(wsDir, "show", "--stat", "--patch", commitHash)
+		diff, err = runGit(gitDir, wsDir, "show", "--stat", "--patch", commitHash)
 		if err != nil {
 			return nil, "", st.revision, err
 		}
@@ -742,6 +776,10 @@ func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uin
 		return nil, false, err
 	}
 	wsDir, err := m.WorkspaceDir(exerciseID)
+	if err != nil {
+		return nil, false, err
+	}
+	gitDir, err := m.gitDir(exerciseID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -762,14 +800,14 @@ func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uin
 		return nil, false, ErrInvalidPath
 	}
 
-	if _, err := runGit(wsDir, "checkout", target, "--", "."); err != nil {
+	if _, err := runGit(gitDir, wsDir, "checkout", target, "--", "."); err != nil {
 		return nil, false, err
 	}
 	if err := scanWorkspaceLocked(wsDir, st); err != nil {
 		return nil, false, err
 	}
 	st.revision++
-	m.git.EnqueueCommit(exerciseID, wsDir, fmt.Sprintf("[rev:%d] restore %s", st.revision, target))
+	m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] restore %s", st.revision, target))
 	return snapshotFromState(exerciseID, st), true, nil
 }
 
@@ -1092,6 +1130,9 @@ func copyDir(src, dst string) error {
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
 			return os.MkdirAll(target, 0o750)
 		}
 		if d.Type()&os.ModeSymlink != 0 {
