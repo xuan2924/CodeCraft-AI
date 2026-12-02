@@ -1095,6 +1095,85 @@ class CopilotClosureAndLeaseRecoveryTest {
     }
 
     @Test
+    void conversationDetailExposesPendingApprovalMetadataUntilDecided() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "ASK", clock.instant(), clock.instant());
+        ConversationView conv = store.createConversation(exId, "Default");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(ex);
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        when(exercises.readFile(userId, exId, "A.java"))
+            .thenReturn(new FileContentView("A.java", "int a = 1;", "hash-1", 1));
+
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(testTarget(ModelProtocol.OPENAI_CHAT)));
+
+        AtomicInteger turn = new AtomicInteger();
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), anyList(), any(), any()))
+            .thenAnswer(inv -> {
+                if (turn.incrementAndGet() == 1) {
+                    return new ChatResult(
+                        AiMessage.from(
+                            ToolExecutionRequest.builder().id("call-read").name("read_file").arguments("{\"path\":\"A.java\"}").build(),
+                            ToolExecutionRequest.builder().id("call-edit").name("edit_file")
+                                .arguments("{\"path\":\"A.java\",\"old_text\":\"int a = 1;\",\"new_text\":\"int a = 2;\"}").build()),
+                        10, 0, 5, 1, 2);
+                }
+                return new ChatResult(AiMessage.from("done"), 10, 0, 5, 1, 2);
+            });
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+        CountDownLatch approvalReady = new CountDownLatch(1);
+        AtomicReference<Map<String, Object>> approvalPayload = new AtomicReference<>();
+        doAnswer(inv -> {
+            if ("copilot_approval_required".equals(inv.getArgument(1))) {
+                approvalPayload.set(inv.getArgument(2));
+                approvalReady.countDown();
+            }
+            return null;
+        }).when(sseHub).broadcast(any(), anyString(), any());
+        ControlBus controlBus = new ControlBus(redis, MAPPER);
+        ProblemCatalog problems = new ProblemCatalog(testProps(), MAPPER);
+        CopilotTools tools = new CopilotTools(exercises, skills, HttpClient.newHttpClient(), MAPPER, testProps());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, tools, exercises, problems, modelConfigs, gateway, skills, redis, sseHub, controlBus, virtualExec, testProps(), clock);
+        agent.init();
+        loopsToClose.add(agent);
+
+        TaskView started = agent.send(session, exId, conv.id(), "ctrl-1", "change A");
+        assertThat(approvalReady.await(3, TimeUnit.SECONDS)).isTrue();
+        String approvalId = (String) approvalPayload.get().get("approvalId");
+
+        var pending = agent.getDetail(session, exId, conv.id()).pendingApproval();
+        assertThat(pending).isNotNull();
+        assertThat(pending.approvalId()).isEqualTo(approvalId);
+        assertThat(pending.conversationId()).isEqualTo(conv.id());
+        assertThat(pending.taskId()).isEqualTo(started.id());
+        assertThat(pending.toolName()).isEqualTo("edit_file");
+        assertThat(pending.args()).containsEntry("path", "A.java");
+
+        controlBus.deliverLocal(exId, MAPPER.writeValueAsString(Map.of(
+            "action", "REJECT", "approvalId", approvalId, "reason", "not now")));
+        awaitTerminalTask(store, started.id());
+        assertThat(agent.getDetail(session, exId, conv.id()).pendingApproval()).isNull();
+    }
+
+    @Test
     void steerWakesPendingApprovalAndClosesTheToolAsSteered() throws Exception {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
         InMemoryCopilotStore store = new InMemoryCopilotStore(clock);

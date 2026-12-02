@@ -2,6 +2,7 @@ package ai.codecraft.copilot;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class CopilotDtos {
@@ -79,12 +80,21 @@ public final class CopilotDtos {
         Instant createdAt
     ) {}
 
+    public record PendingApprovalView(
+        String approvalId,
+        UUID conversationId,
+        UUID taskId,
+        String toolName,
+        Map<String, Object> args
+    ) {}
+
     public record ConversationDetailView(
         ConversationView conversation,
         List<MessageView> messages,
         List<TaskView> tasks,
         List<FollowupView> followups,
-        List<BtwMessageView> btwMessages
+        List<BtwMessageView> btwMessages,
+        PendingApprovalView pendingApproval
     ) {}
 
     public record CreateConversationRequest(String title) {}

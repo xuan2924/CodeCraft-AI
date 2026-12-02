@@ -1,5 +1,5 @@
-import { mount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
 import ChatThread from './ChatThread.vue';
 import type { PendingApproval } from '@/lib/types';
 
@@ -39,5 +39,53 @@ describe('ChatThread approval card', () => {
 
     await wrapper.findAll('button').find((button) => button.text().includes('拒绝'))!.trigger('click');
     expect(wrapper.emitted('reject')?.[1]).toEqual(['ap-1', '']);
+  });
+});
+
+describe('ChatThread accessibility and streaming scroll', () => {
+  it('labels the composer textarea and the follow-up cancel control', () => {
+    const wrapper = mount(ChatThread, {
+      props: {
+        items: [],
+        placeholder: '输入指令',
+        followups: [
+          {
+            id: 'f-1',
+            conversationId: 'conv-1',
+            prompt: '继续补充边界测试',
+            state: 'QUEUED',
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+      },
+    });
+
+    expect(wrapper.find('textarea').attributes('aria-label')).toBe('输入指令');
+    const cancel = wrapper.find('button[aria-label*="取消跟进"]');
+    expect(cancel.exists()).toBe(true);
+  });
+
+  it('coalesces streaming autoscroll into a single animation frame', async () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+    const wrapper = mount(ChatThread, {
+      props: { items: [], streamingText: 'a' },
+      global: { stubs: { MarkdownView: true } },
+    });
+    raf.mockClear();
+    frames.length = 0;
+
+    await wrapper.setProps({ streamingText: 'ab' });
+    await flushPromises();
+    await wrapper.setProps({ streamingText: 'abc' });
+    await flushPromises();
+
+    expect(raf).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+    expect(cancel).toHaveBeenCalledWith(1);
   });
 });

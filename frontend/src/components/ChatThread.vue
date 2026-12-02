@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Bot, Check, CornerDownLeft, OctagonX, ShieldAlert, User, Wrench, X } from '@lucide/vue';
-import { nextTick, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import MarkdownView from './MarkdownView.vue';
 import type { CopilotFollowup, PendingApproval, ToolCallItem } from '@/lib/types';
 
@@ -39,16 +39,32 @@ const emit = defineEmits<{
 const input = ref('');
 const rejectReason = ref('');
 const scrollEl = ref<HTMLDivElement | null>(null);
+let scrollFrame: number | null = null;
+
+function scheduleScroll() {
+  if (scrollFrame !== null) return;
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = null;
+    if (scrollEl.value) {
+      scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
+    }
+  });
+}
 
 watch(
   () => [props.items.length, props.streamingText?.length ?? 0],
   async () => {
     await nextTick();
-    if (scrollEl.value) {
-      scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
-    }
+    scheduleScroll();
   },
 );
+
+onBeforeUnmount(() => {
+  if (scrollFrame !== null) {
+    window.cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+  }
+});
 
 function submitPrimary() {
   const val = input.value.trim();
@@ -91,7 +107,7 @@ function rejectPending() {
       <div
         v-for="item in items"
         :key="item.id"
-        v-memo="[item.id, item.content, item.thinking]"
+        v-memo="[item.id, item.content, item.thinking, item.badge, item.toolCalls, item.toolName]"
         class="rounded-lg border p-2.5 text-sm"
         :class="
           item.role === 'USER'
@@ -228,6 +244,7 @@ function rejectPending() {
         <span class="truncate">{{ f.prompt }}</span>
         <button
           class="ml-2 text-slate-400 hover:text-rose-400"
+          :aria-label="`取消跟进：${f.prompt}`"
           @click="emit('cancelFollowup', f.id)"
         >
           <X class="h-3.5 w-3.5" />
@@ -241,6 +258,7 @@ function rejectPending() {
         v-model="input"
         rows="2"
         :disabled="disabled"
+        :aria-label="placeholder ?? '输入指令（Ctrl+Enter 发送）...'"
         :placeholder="placeholder ?? '输入指令（Ctrl+Enter 发送）...'"
         class="w-full resize-none rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
         @keydown.ctrl.enter.prevent="submitPrimary"

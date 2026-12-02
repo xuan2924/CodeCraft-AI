@@ -150,10 +150,21 @@ class CopilotPostgresRedisIT {
         }
 
         @Bean
-        org.springframework.data.redis.listener.RedisMessageListenerContainer redisListenerContainer(
-            RedisPubSubConfig cfg, LettuceConnectionFactory f, SseHub sse, ControlBus bus
+        org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor redisPubSubExecutor(
+            RedisPubSubConfig cfg
         ) {
-            return cfg.redisListenerContainer(f, sse, bus);
+            return cfg.redisPubSubExecutor();
+        }
+
+        @Bean
+        org.springframework.data.redis.listener.RedisMessageListenerContainer redisListenerContainer(
+            RedisPubSubConfig cfg,
+            LettuceConnectionFactory f,
+            SseHub sse,
+            ControlBus bus,
+            org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor redisPubSubExecutor
+        ) {
+            return cfg.redisListenerContainer(f, sse, bus, redisPubSubExecutor);
         }
 
         @Bean

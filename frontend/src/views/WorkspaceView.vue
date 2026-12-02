@@ -99,7 +99,13 @@ const canMutate = computed(
   () => store.snapshot?.exercise.state === 'ACTIVE' && store.controlStatus === 'ACQUIRED',
 );
 
-async function loadAll(signal?: AbortSignal) {
+async function loadAll(signal?: AbortSignal, reconcile = false) {
+  if (reconcile) {
+    // Drop transient stream tails that may have arrived before the connection dropped;
+    // the authoritative conversation detail below rebuilds the visible state.
+    store.copilotStreamText = '';
+    store.copilotStreamThinking = '';
+  }
   const snap = await exerciseApi.snapshot(exerciseId.value, signal);
   if (disposed || signal?.aborted) return;
   store.snapshot = snap;
@@ -125,6 +131,10 @@ async function loadAll(signal?: AbortSignal) {
     const detail = await copilotApi.detail(exerciseId.value, activeId, signal);
     if (disposed || signal?.aborted) return;
     store.copilotDetail = detail;
+    store.pendingApproval = detail.pendingApproval ?? null;
+  }
+  if (reconcile && store.openFilePath && !store.isDirty && snap.files.paths.includes(store.openFilePath)) {
+    await store.openFile(store.openFilePath, signal);
   }
 }
 
@@ -143,7 +153,7 @@ onMounted(async () => {
       },
       (type, data) => store.applySseEvent(type, data),
       (signal) => {
-        void loadAll(signal).catch((err: unknown) => {
+        void loadAll(signal, true).catch((err: unknown) => {
           if (disposed || isAbortError(err)) return;
           actionError.value = err instanceof Error ? err.message : '刷新工作区失败';
         });
@@ -236,7 +246,9 @@ async function handleRunTests() {
 async function handleSelectConversation(convId: string) {
   await runWrite('切换会话失败', async () => {
     store.activeConversationId = convId;
-    store.copilotDetail = await copilotApi.detail(exerciseId.value, convId);
+    const detail = await copilotApi.detail(exerciseId.value, convId);
+    store.copilotDetail = detail;
+    store.pendingApproval = detail.pendingApproval ?? null;
   });
 }
 

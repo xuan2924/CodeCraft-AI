@@ -218,6 +218,7 @@ describe('workspace store SSE payload validation', () => {
       tasks: [],
       followups: [],
       btwMessages: [],
+      pendingApproval: null,
     };
     store.applySseEvent('copilot_message', { id: 1, conversationId: 'conv-1', role: 'ASSISTANT' });
     expect(store.copilotDetail.messages).toHaveLength(0);
