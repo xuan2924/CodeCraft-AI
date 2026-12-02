@@ -1,5 +1,8 @@
 # 面试证据实验：原始记录
 
+> 文档状态：HISTORICAL（历史记录，不描述现行实现）｜ 基线：v2（2026-11）
+
+
 **Wave 1～3 已执行。Wave 4 单独登记：认证/模型目录请求不计为模型推理。** 2026-11-22，本机时间 UTC+8。生产代码基线 `69fe8d8f6788df3e98be416d2cfab6385d17e9c9`，后续只新增测试/实验材料。Windows 10.0.26100.7171；WSL2 Ubuntu 24.04.4、Linux 6.18.33.2-microsoft-standard-WSL2，`/tmp` 为 ext4；Docker Desktop Engine 29.4.0；独占 PostgreSQL 17.12；Temurin JDK 21.0.11、Go 1.26.5 windows/amd64（交叉编译 Linux/amd64，**在 WSL 执行**）、Node 24.9.0。Stage 1 不需要模型凭证，**外部模型请求为 0**。
 
 ## Wave 1：脚本模型 + 真 PG，Go 故障域

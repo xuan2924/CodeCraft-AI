@@ -1,5 +1,8 @@
 # Wave 4 二期事前登记（先登记、后预检；与一期不合并）
 
+> 文档状态：HISTORICAL（历史记录，不描述现行实现）｜ 基线：v2（2026-11）
+
+
 - 生产 HEAD `69fe8d8f6788df3e98be416d2cfab6385d17e9c9`。唯一付费服务：`https://api.deepseek.com`，OPENAI_CHAT `deepseek-flash`，thinking OFF，max output 4096，temperature 默认。Windows 子进程仅在内存中刷新 `DeepSeek` 用户变量；固定 origin，预检一次 `GET /models`，需 200 且精确列出模型才派发。401/403 立即停，连续两次 5xx/网络不可达立即停并报告。不写凭据，不把它当模型上下文。
 - 修复一：真实 SDK 出站请求只提供 `read/read_evidence/edit/write`，没有 shell、联网、委派或模型侧测试工具；文件路径仍有限制，未经允许的输出在执行前拒绝，记脱敏名字与拒绝类别，不记参数。每次 `.jsonl` 的 `localBaselineInput` 为这个**4 schema** 请求的本地未校准估算；PG `copilot_turn.estimated_input_tokens` 为生产 **14 schema** 的规划/动态校准估算，不能当作同一请求的估算，只有 SDK usage 是提供商返回的实际数量（亦非费用账单）。
 - 修复二：4B 本地容器直接运行 `alpine:3.21 sha256sum`，不经 `sh -c` 或宿主引号解析；真实工作区内容进 stdin，仅留期望/实测 SHA256、exit 及判定。非零退出或非法摘要是夹具错误，不算模型内容错误。先离线执行已知输入对照。

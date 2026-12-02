@@ -1,5 +1,8 @@
 # Wave 4 事前登记（首个供应商请求前）
 
+> 文档状态：HISTORICAL（历史记录，不描述现行实现）｜ 基线：v2（2026-11）
+
+
 - 基线 `69fe8d8`，`https://api.deepseek.com`，固定模型标识 `deepseek-flash`，OPENAI_CHAT、thinking OFF、max output 4096，temperature 默认。先从运行进程直接用 TLS GET `/models` 验证凭据及授权模型是否可见，不跟随重定向；该请求不带代码、提示词或题包。若服务端未列出指定 ID 不自动选择近似型号，报告并请求确认。401/403 立即停，5xx 或网络不可达连续两次即停，不绕开。客户端只归档状态码/耗时/模型 ID，不记录 header 或响应原文。
 - 公开输入白名单：`problems/sliding-window-rate-limiter/1.0.0/README.md` 和 `initial/` 中 6 个普通文件。仅使用公开 base 说明，不向模型发送 acceptance、challenge、reference、容器日志、隐藏断言、环境变量或仓库其他内容。隔离新工作区/会话，每轮最多 12 次模型派发、32 工具步、300 秒；超限、无 usage、失败均保留，不替换样本。密钥仅进程内使用，请求仅发往指定 origin；最终扫描本轮产物及隔离数据库逻辑内容，禁止落入日志/报告/明文记录。
 - 初始内容摘要：对各文件原字节 SHA256，按相对路径排序的 `path:hex` 映射编码为无空格 JSON，再 SHA256，结果 `c354e23dc2d512adddc0ac68a9afab572b2783deb5acc139e7c6ba4a9eb69bb2`；公开 README SHA256 `6a32956bb93260c39956c626e252a9071a332199941f1cfca0dabd4018b51a95`。包校验回执 `dc9b7908d1e299a62ddf251bdecd023e93ad1165ed8f16fccbbf4bb5496b4a1a`。
