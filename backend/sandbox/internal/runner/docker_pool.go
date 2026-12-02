@@ -32,12 +32,20 @@ const (
 	maxLogBytes   = 512 * 1024
 )
 
+// RuntimeLimits defines per-problem container resource limits loaded from problem.json.
+type RuntimeLimits struct {
+	CPUs      float64
+	MemoryMiB int64
+	PIDs      int64
+}
+
 type Config struct {
 	DataDir         string
 	RunnerImage     string
 	InternalNetwork string
 	JavaInternalURL string
 	MaxContainers   int
+	LookupRuntime   func(problemID string) (RuntimeLimits, bool)
 }
 
 type managedContainer struct {
@@ -122,7 +130,7 @@ func (p *DockerPool) RunTest(
 	timeoutSec int,
 	files map[string][]byte,
 ) (*TestResult, error) {
-	mc, err := p.ensureTestContainer(ctx, exerciseID)
+	mc, err := p.ensureTestContainer(ctx, exerciseID, problemID)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +155,7 @@ func (p *DockerPool) RunCommand(
 	exerciseID, problemID, wsDir, command, dir, proxyToken string,
 	onOutput func(channel string, data []byte),
 ) (*CommandResult, error) {
-	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	mc, err := p.ensureDevContainer(ctx, exerciseID, problemID, wsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +218,7 @@ func (p *DockerPool) AttachTerminal(
 	cols, rows uint32,
 	proxyToken string,
 ) (TerminalHandle, error) {
-	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	mc, err := p.ensureDevContainer(ctx, exerciseID, problemID, wsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +296,7 @@ func (p *DockerPool) Close(ctx context.Context) {
 	_ = p.cli.Close()
 }
 
-func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string) (*managedContainer, error) {
+func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID, problemID string) (*managedContainer, error) {
 	p.mu.Lock()
 	if existing, ok := p.testPool[exerciseID]; ok {
 		p.mu.Unlock()
@@ -307,7 +315,6 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 	}
 	sockPath := filepath.Join(sockDir, "test.sock")
 
-	pids := int64(128)
 	resp, err := p.cli.ContainerCreate(ctx,
 		&container.Config{
 			Image: p.cfg.RunnerImage,
@@ -319,11 +326,7 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 		},
 		&container.HostConfig{
 			NetworkMode: "none",
-			Resources: container.Resources{
-				Memory:    768 * 1024 * 1024,
-				NanoCPUs:  1_000_000_000,
-				PidsLimit: &pids,
-			},
+			Resources:   p.containerResources(problemID, "test"),
 			CapDrop:     []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges:true"},
 			Mounts: []mount.Mount{
@@ -359,7 +362,7 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 	return mc, nil
 }
 
-func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir string) (*managedContainer, error) {
+func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, problemID, wsDir string) (*managedContainer, error) {
 	p.mu.Lock()
 	if existing, ok := p.devPool[exerciseID]; ok {
 		p.mu.Unlock()
@@ -377,7 +380,6 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	proxySock := filepath.Join(sockDir, "proxy.sock")
 	bridge, _ := StartProxyBridge(proxySock, p.cfg.JavaInternalURL)
 
-	pids := int64(256)
 	netCfg := &network.NetworkingConfig{
 		EndpointsConfig: map[string]*network.EndpointSettings{
 			p.cfg.InternalNetwork: {},
@@ -396,11 +398,7 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 		},
 		&container.HostConfig{
 			NetworkMode: container.NetworkMode(p.cfg.InternalNetwork),
-			Resources: container.Resources{
-				Memory:    1024 * 1024 * 1024,
-				NanoCPUs:  1_000_000_000,
-				PidsLimit: &pids,
-			},
+			Resources:   p.containerResources(problemID, "dev"),
 			CapDrop:     []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges:true"},
 			Mounts: []mount.Mount{
@@ -433,6 +431,34 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	p.devPool[exerciseID] = mc
 	p.mu.Unlock()
 	return mc, nil
+}
+
+func (p *DockerPool) containerResources(problemID, kind string) container.Resources {
+	cpus := 1.0
+	memMiB := int64(768)
+	pids := int64(128)
+	if kind == "dev" {
+		memMiB = 1024
+		pids = 256
+	}
+	if p.cfg.LookupRuntime != nil && problemID != "" {
+		if lim, ok := p.cfg.LookupRuntime(problemID); ok {
+			if lim.CPUs > 0 {
+				cpus = lim.CPUs
+			}
+			if lim.MemoryMiB > 0 {
+				memMiB = lim.MemoryMiB
+			}
+			if lim.PIDs > 0 {
+				pids = lim.PIDs
+			}
+		}
+	}
+	return container.Resources{
+		Memory:    memMiB * 1024 * 1024,
+		NanoCPUs:  int64(cpus * 1_000_000_000),
+		PidsLimit: &pids,
+	}
 }
 
 func (p *DockerPool) removeTestContainer(ctx context.Context, exerciseID string, mc *managedContainer) {
