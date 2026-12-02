@@ -22,6 +22,14 @@ const currentDocs = [
   'frontend/AGENTS.md',
   'docs/adr/0001-copilot-application-owned-loop.md',
   'docs/adr/0009-persistence-and-schema-boundaries.md',
+  'docs/design/architecture.md',
+  'docs/design/copilot-loop-and-tools.md',
+  'docs/design/interview-evaluation.md',
+  'docs/design/model-access-and-security.md',
+  'docs/design/task-recovery-and-realtime.md',
+  'docs/design/web-ide-and-toolchain.md',
+  'docs/design/workspace-and-sandbox.md',
+  'docs/verification-evidence-ledger.md',
 ];
 
 const currentAllowed = new Set([...currentDocs, 'docs/agents/gpt-codex.md']);
@@ -49,7 +57,6 @@ const retiredPaths = [
   'docs/evolution/05-minimal-tools-depth.md',
   'docs/evolution/06-cas-harness-and-golden-path.md',
   'docs/evolution/07-execution-attribution-and-family-budget.md',
-  'docs/verification-evidence-ledger.md',
 ];
 
 const retiredBasenames = [
@@ -149,15 +156,16 @@ function runDocsChecks() {
   const read = (rel) => readFileSync(resolve(root, rel), 'utf8');
   const scanned = new Set();
 
-  // 1. Status markers for non-CURRENT documents and ADR frontmatter.
+  // 1. Design docs and the evidence ledger are CURRENT (no status marker); evolution
+  // notes must carry a HISTORICAL/STALE marker. ADRs use frontmatter.
+  for (const rel of listMarkdown('docs/design')) {
+    scanned.add(rel);
+    if (!currentDocs.includes(rel)) fail(rel, 1, 'docs/design 文档必须列入 CURRENT 清单');
+  }
   const statusDocs = [
-    ...listMarkdown('docs/design'),
     ...listMarkdown('docs/evolution'),
     ...listMarkdown('docs/experiments'),
   ];
-  if (existsSync(resolve(root, 'docs/verification-evidence-ledger.md'))) {
-    statusDocs.push('docs/verification-evidence-ledger.md');
-  }
   for (const rel of statusDocs) {
     scanned.add(rel);
     const text = read(rel);

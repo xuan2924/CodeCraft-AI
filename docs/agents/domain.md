@@ -7,11 +7,13 @@
 - **SUPERSEDED**：ADR 决策历史；保留原文与推翻原因，不删除。
 - **HISTORICAL**：阶段复盘与实验证据；不参与导航，不描述现行实现。
 
-状态 marker 放在 H1 之后、前 20 行内：
+CURRENT 文档不加状态 marker。非 CURRENT 文档的 marker 放在 H1 之后、前 20 行内：
 
 - STALE：`> 文档状态：STALE（已过时，禁止作为实现依据）｜ 重写跟踪：#35 ｜ 最后适用基线：v2`
 - HISTORICAL：`> 文档状态：HISTORICAL（历史记录，不描述现行实现）｜ 基线：<commit>`
 - ADR：frontmatter `status: accepted|superseded`；`superseded` 需 `superseded-by`，`accepted` 可用 `v3: amended|current`。
+
+`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT，`docs/evolution/*` 必须标 HISTORICAL。
 
 ## 写什么 / 不写什么
 

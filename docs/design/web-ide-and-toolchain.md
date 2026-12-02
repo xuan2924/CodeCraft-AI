@@ -1,43 +1,76 @@
-# Web IDE 交互、本地草稿与工程验证体系
+# Web IDE 交互、前端状态与工程验证
 
-> 文档状态：STALE（已过时，禁止作为实现依据）｜ 重写跟踪：#35 ｜ 最后适用基线：v2
+## 前端分层
 
+- **路由与页面**：`frontend/src/router.ts` 集中定义登录、题库、设置与演练工作台；页面组件负责组合布局与交互。
+- **服务端数据**：可查询数据使用 TanStack Vue Query；mutation 成功后失效相关缓存。`frontend/src/lib/api.ts` 统一封装 HTTP 请求、Cookie、`X-Control-Token`、错误码与响应信封校验。
+- **当前演练状态**：Pinia `auth` 保存登录用户与会话引导；`workspace` 保存当前演练快照、控制令牌/代次、编辑器基线、Copilot/面试官/报告流式视图状态。控制令牌仅存内存，不持久化。
+- **实时通道**：所有 SSE 走 `frontend/src/lib/sse.ts`；唯一允许直接创建 WebSocket 的文件是 `frontend/src/components/TerminalPane.vue`，新增网络原语需要评审并更新文档检查白名单。
+- **本地草稿**：编辑器未保存内容只保留在页面内存；刷新、关闭标签页或切换演练会丢失未保存修改。平台不提供离线草稿库或删除墓碑。
 
-## 核心痛点
+## 编辑与保存
 
-浏览器端最容易丢数据的三个场景：1）网络抖动或刷新时未保存代码丢失；2）AI 或 Bash 刚改完代码，用户本地正在输入产生冲突；3）退出登录或删除演练时跨标签页/多账号草稿清理错乱。同时，跨三端工程需要清晰、快速、不依赖收费大模型的日常验证分层。
+- 打开文件时记录服务端内容、文件 `revision` 与打开请求序号；较早的异步读取结果不会覆盖后一次打开或已重置的页面。
+- 编辑缓冲区与服务端基线分离，`dirty` 由当前内容与基线比较得出。保存提交 `path + content + expectedRevision`；成功后才推进基线，**保存在途期间继续输入不会被响应覆盖**。
+- 并发保存调用会合并到同一在途 Promise，随后若仍有新输入再保存一次。
+- 运行测试、结束演练、发送 Copilot 请求、带回 BTW 结论前均先 `ensureSaved()`；保存失败则阻止后续动作并展示错误。
+- 保存返回 `REVISION_CONFLICT` 时保留本地内容并提示重新读取；`STALE_CONTROL` 时停止写操作并要求接管。
+- `workspace_updated` 事件更新快照、路径与哈希；当前文件只在“没有未保存修改且路径在更新列表中”时自动重载，避免覆盖用户输入。
 
-## Web IDE 关键设计
+## 多标签页交互
 
-### 1. 分层状态与本地草稿保护（`drafts.ts`）
+- 进入工作台先申请控制权；`ACQUIRED` 时才允许保存、测试、命令、终端与 Copilot 写操作。
+- 返回 `HELD` 时页面进入只读浏览；用户点击“接管控制权”后携带当前代次调用 takeover，成功后刷新令牌。
+- 控制权被其他标签页接管时，SSE `control_changed` 使当前页进入 `STALE`，写操作与服务端一致地返回 `STALE_CONTROL`；终端会被服务端断开并提示重新接管。
 
-- **草稿与正式代码分离**：编辑器未保存修改仅保存在浏览器同源 IndexedDB（主键为 `[owner, exercise, path, id]`，按编辑器页面实例隔离并记录基线 `revision` 与账号登录代次 `epoch`），输入后 300ms 防抖写入；绝不把本地草稿当作已提交给 AI 或测试的正式代码。
-- **按内容/指纹消除伪冲突**：`editorBuffer.observe` 在本地 dirty 且服务端全局 `revision` 推进时，先比对文件 `contentSha256`（若返回）或 `content === baseContent`；仅当该文件服务端内容真实变化时才标记冲突并进入双栏 Diff，无关文件变动只静默推进基线版本。
-- **聊天输入草稿与输入法防护**：`CopilotPanel` 将输入草稿作用域（`owner/exerciseId/conversationId`）与写操作凭证 `credential` 解耦，切换会话或重新接管控制权不丢未发送文本/Skill/引用，切换账号自动隔离清理；`steer` 请求返回仅在当前文本等于已发快照时清空，避免抹掉等待期间的新输入；Enter 提交带中文输入法 `isComposing` 守卫。
-- **PTY 互斥边界显式化与收口**：`InteractivePtyTerminal` 启动前复用 `prepareCommand` 保存编辑器草稿并对齐最新 `revision`；PTY 活跃期间前端显式提示并锁定编辑器保存与 Copilot 写入，避免编辑末端才遭遇 `TERMINAL_BUSY`；终端产生 `CONFLICT` 未同步草稿时，横幅提供一键跳转该 `commandId` 的 Diff 视图。
-- **安全 Markdown 与低噪轮询**：`CopilotMessageBody` 基于 `marked.lexer` AST 通过 Vue VNode 受控渲染标题、加粗、行内代码、列表、引用、表格与白名单 `http/https` 链接（禁用 `v-html`，原始 HTML token 按纯文本输出）；Copilot 终态与 SSE 在线期间停止无意义的 2s 周期轮询；管理台题包校验结果绑定当前输入快照，修改文本后立即失效旧校验状态。
-- **安全退出与删除墓碑**：暂停或选择“保留草稿结束”前必须确认本地草稿落盘成功（若 IndexedDB 写入失败则拦截状态变更并提示复制）；退出登录前逐份检查当前账号未保存草稿（支持保存后退出、丢弃退出或取消）；当演练在服务端被确认删除时，前端同一 IndexedDB 事务清除本地草稿并写入删除墓碑，防止迟到防抖写入把草稿复活。
+## 实时更新与重连
 
-### 2. 命令幂等与前端组件结构
+- 每个演练只建立一个 SSE 连接；连接状态在 `connecting`、`connected`、`reconnecting`、`closed` 之间变化。
+- 断线后按指数退避重连；重新收到 `connected` 时触发一次完整对账：重新拉取演练快照、Copilot 会话详情、面试官消息与报告，清空可能重复的流式尾部。
+- 页面没有空闲轮询定时器；测试日志与报告增量只在事件到达时追加。
+- SSE 事件是展示提示，最终状态以快照接口与数据库记录为准。
 
-- **`useCommand.ts`**：为所有重要变更操作统一生成并持有原始 `Idempotency-Key`；当网络超时导致结果未知时，只允许按原键恢复核对，禁止静默换键重试。
-- **`useExerciseTimer.ts`**：集中根据后端权威 `serverTime / deadlineAt / pause.remainingMillis` 投影本地倒计时（`PAUSED` 与 `RESUMING` 读取 `pause.remainingMillis`，`ACTIVE` 与 `PAUSING` 按 `deadlineAt` 走钟），并确保组件卸载时释放定时器。
-- **工作台三栏布局（`WorkbenchLayout.vue`）**：基于 Reka UI Splitter 实现题目文件栏、Monaco 编辑器 / CodeDiff / 只读 xterm 日志栏、面试官 / Copilot 协作栏（`CopilotConversations.vue` 容器管理多会话切换与组件隔离）。
+## 终端
 
-## 构建脚本与测试分层体系
+- xterm 按需加载；终端组件在挂载时连接 WebSocket，卸载时释放 socket、ResizeObserver 与 xterm 实例。
+- 控制令牌放在连接后的第一帧认证消息中，不放 URL；服务端返回 `opened` 后进入已连接状态。
+- 输入、resize、手动“同步文件变更”分别发送 `input`、`resize`、`sync`；`kicked`、`exit`、`error` 与关闭码 4001/4002 会显示明确原因。
+- 终端历史与输出属于运行视图，不进入编辑器基线；终端退出后的文件变化通过 `workspace_updated` 回到前端。
 
-工程契约以 `backend/proto/workspace.proto` 为唯一跨端接口定义，通过 `./scripts/generate-proto.ps1`（或 `.sh`）同步生成 Java 与 Go 代码；全套 Java 与 Go 联调与沙箱执行均在 Docker（Linux 容器）下运行（Windows 宿主机无需本地留存 `.tools/llvm-mingw` 等 CGO 编译器；仅当在宿主机运行 `--all` 模式中的 Go `-race` 检测时需自备 Linux/CGO 编译环境）。日常服务可通过 `node scripts/dev.mjs <postgres|sandbox|java|web>` 启动。
+## Markdown 与内容安全
 
-| 验证层级 | 核心命令 | 覆盖范围与依赖 | 使用时机 |
-|---|---|---|---|
-| **日常快速门禁** | `node scripts/verify.mjs --quick` | Protobuf 契约、Java 编译/Checkstyle/单测、Go 测试/vet、Vue 类型/Lint/单测 | **日常开发与收口默认入口**（不依赖 Docker/收费模型） |
-| **定向单测** | `mvnw -Dtest=... test` / `go test` / `vitest` | 针对单一模块快速反馈 | 编码过程中高频自测 |
-| **浏览器组件/本地集成** | `npm --prefix frontend run test:ui` / `test:integration` | Playwright 组件交互与 IndexedDB 逻辑（无真实后端） | 改 UI 交互、键盘可访问性或草稿逻辑时 |
-| **真 Docker 执行边界** | `node scripts/test-execution.mjs` | 验证 Linux 容器禁网、只读挂载、超时终止与清理 | 改 Go 沙箱、Docker 配置或题包执行时 |
-| **跨端烟测 / 全套** | `node scripts/test-tracer.mjs --smoke --identity --workspace` | 真实 PG + Java + Go + Playwright 浏览器全链路 | 改跨端协议、鉴权或发布前抽检 |
+- AI 输出、报告与聊天正文统一经 `marked` 解析后由 DOMPurify 净化，再渲染到页面；不直接信任模型生成的 HTML。
+- 流式渲染按动画帧节流，结束后立即刷新；卸载时取消待执行渲染。
+- 用户输入、代码、日志都按文本或净化后的 Markdown 展示，不拼接到可执行上下文。
+
+## 页面结构
+
+- 题库页展示题目标题、难度、时长、Base/Challenge 用例数与创建入口；删除演练前先获取控制权。
+- 工作台包含文件树、编辑器、测试结果、终端、Copilot 会话/审批/跟进/BTW、面试官与报告面板；布局与标签切换属于组件局部状态。
+- 设置页管理个人模型、平台角色模型、Skill 与用量；保存模型后展示同步探测结果。
+
+## 脚本与验证分层
+
+仓库固定四个顶层脚本：
+
+- `scripts/generate-proto.mjs`：从 `backend/proto/sandbox.proto` 生成 Go gRPC 绑定；Java stub 由 Maven 编译期生成。
+- `scripts/build-runner.mjs`：构建 L2 runner 镜像；镜像不包含 `problems/`。
+- `scripts/dev.mjs`：解析未跟踪 `.env`，先 `docker compose up -d --wait postgres redis`，再启动 Go、Java 与 Vite；停机时终止整个子进程树。
+- `scripts/verify.mjs`：文档检查与代码门禁。
+
+验证入口：
+
+- `node scripts/verify.mjs --docs`：只依赖 Node 内置模块，检查文档状态标记、本地链接、反引号路径、退役文件、后端依赖边界、前端网络白名单与脚本引用。
+- `node scripts/verify.mjs --quick`：Java Checkstyle+单测、runner 源码 `javac`、Go 测试/vet、前端 typecheck/lint/单测。
+- `node scripts/verify.mjs --quick --build`：在 quick 基础上增加前端生产构建、入口 chunk 体积门禁与生产 LOC 审计。
+- 真实 Docker 证据使用 `node scripts/build-runner.mjs` 与受 `CODECRAFT_REAL_DOCKER_TEST=1` 保护的 Go 集成测试；命令与实测结果登记在 `docs/verification-evidence-ledger.md`。
+
+日常不依赖收费模型或浏览器自动化；仓库不再提供独立的全链路 Playwright 脚本。
 
 ## 关键源码入口
 
-- 前端路由与工作台：`frontend/src/routes.ts`、`frontend/src/workspace/WorkspacePage.vue`、`frontend/src/workspace/WorkbenchLayout.vue`、`frontend/src/workspace/drafts.ts`、`frontend/src/workspace/useExerciseTimer.ts`
-- Copilot 界面：`frontend/src/copilot/CopilotConversations.vue`、`frontend/src/copilot/CopilotPanel.vue`、`frontend/src/copilot/CopilotToolResult.vue`
-- 工程脚本：`scripts/dev.mjs`、`scripts/verify.mjs`、`scripts/generate-proto.ps1`、`scripts/test-execution.mjs`、`scripts/test-tracer.mjs`、`scripts/clean-docker-images.mjs`
+- 路由与页面：`frontend/src/router.ts`、`frontend/src/views/`、`frontend/src/components/`
+- 请求与实时：`frontend/src/lib/api.ts`、`frontend/src/lib/sse.ts`
+- 状态：`frontend/src/stores/auth.ts`、`frontend/src/stores/workspace.ts`
+- 编辑与终端：`frontend/src/components/MonacoEditor.vue`、`frontend/src/components/TerminalPane.vue`
+- 脚本：`scripts/dev.mjs`、`scripts/build-runner.mjs`、`scripts/generate-proto.mjs`、`scripts/verify.mjs`

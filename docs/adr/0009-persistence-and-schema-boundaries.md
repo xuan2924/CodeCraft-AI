@@ -7,11 +7,11 @@ v3: current
 
 ## 背景
 
-v2 使用 MyBatis 注解 Mapper（50 个 `@Mapper`，0 XML），数据库有 81 张表、74 个迁移，并在一段时间内移除物理外键、改用逻辑引用（`V13__logical_references`，已随 v3 压平删除）。v3 是一次破坏性瘦身：手写生产代码目标约 −70%，Java 主代码 651 → 45 文件，schema 压平为 14 表 / 1 个 `V1__init.sql`，同时移除了 MyBatis starter。
+v2 使用 MyBatis 注解 Mapper（50 个 `@Mapper`，0 XML），数据库有 81 张表、74 个迁移，并在一段时间内移除物理外键、改用逻辑引用（`V13__logical_references`，已随 v3 压平删除）。v3 是一次破坏性瘦身：移除 MyBatis starter，schema 压平为 14 表，以单文件基线加少量追加迁移重建。
 
 ## 决策
 
-1. **持久层使用 Spring `JdbcClient` + 手写 SQL/行映射**，不引入 ORM。当前 8 个 `JdbcClient` 类、94 条 SQL、4 处 JOIN；SQL 与调用点同处，事务仍用 `@Transactional`/`TransactionTemplate`。
+1. **持久层使用 Spring `JdbcClient` + 手写 SQL/行映射**，不引入 ORM。SQL 与调用点同处，事务仍用 `@Transactional`；当前没有 SQL JOIN，跨表组合在 Service/Store 内完成。
 2. **Schema 使用单文件 `V1__init.sql` 基线 + 追加迁移**；已发布迁移不可篡改。恢复物理外键（20 处：16 `ON DELETE CASCADE`、4 `ON DELETE SET NULL`），不使用触发器。
 3. **级联边界**：CASCADE 仅用于严格归属父聚合、无独立审计价值的子表；账单/审计/历史引用默认用 `SET NULL` 或 `RESTRICT`。唯一例外是 `llm_usage_logs.user_id`：随用户删除（隐私优先，见决策 4）。每条级联边界由 `SchemaCascadeIntegrationTest` 在真实 PG17 验证。
 4. **删除用户时，`llm_usage_logs` 随用户删除**（隐私优先）。这是产品决策；若未来需要对账/结算，改为可空 `user_id` + `SET NULL` 或匿名化，并更新测试。

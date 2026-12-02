@@ -1,76 +1,83 @@
-# Copilot 自管 Loop、工具链与协作机制
+# Copilot 应用自管 Loop、工具与协作机制
 
-> 文档状态：STALE（已过时，禁止作为实现依据）｜ 重写跟踪：#35 ｜ 最后适用基线：v2
+## 所有权与提交点
 
+Copilot 的循环由 Java 应用层自管，LangChain4j 只承担模型协议适配与流式分片（见 `docs/adr/0001-copilot-application-owned-loop.md`）。这样做是为了把工具批次、审批挂起、`steer`、消息配对与重启恢复的控制权留在业务代码中。
 
-## 核心痛点
+- **PostgreSQL**：会话、任务、消息、跟进队列、BTW 消息、Skill、用量日志。助手轮次、工具结果、合成关闭结果与任务终态在同一事务内按 `seq` 提交。
+- **Redis**：任务租约心跳与跨实例控制消息；不保存聊天正文。
+- **SSE**：仅推送实时增量与状态提示；重连后以数据库快照与消息查询收敛，不依赖补发分片。
 
-直接使用框架自带的自动工具循环，很难优雅处理**长时人工审批挂起、运行中途 `steer` 纠偏、服务端并发基线校验以及多会话共享工作区**。因此选择了 LangChain4j 仅做模型通信适配，由 Java 应用层自管整个任务 Loop（[ADR-0001](../adr/0001-copilot-application-owned-loop.md)）。
+## 数据模型与状态机
 
-工具参数与回执使用独立的 256 KiB JSON 解码上限，不放宽 HTTP 小报文限制；提案另受 192 KiB UTF-8 字节门限约束。同步工具完成时直接提交结果分类与文件观测，挂起恢复才解码已持久化的回执。聊天接口从原始协议消息投影 `toolCalls` / `toolResult`，正文不作为工具调用的识别依据。
+- 会话（`copilot_conversations`）保存标题、摘要文本与已摘要到的 `seq`。
+- 任务（`copilot_tasks`）状态：`RUNNING`、`WAITING_APPROVAL`、`COMPLETED`、`CANCELLED`、`FAILED`、`INTERRUPTED`；类型 `MAIN` / `SUBAGENT`。
+- 每个会话最多一个活跃 `MAIN` 任务（数据库部分唯一索引保证），同一会话的消息序号 `seq` 唯一。
+- 修改提案不单独建表；审批等待是进程内的待决对象，通过 SSE 通知前端，通过 Redis 控制总线接收批准/拒绝。进程重启或租约过期后按 `INTERRUPTED` 收敛，不恢复旧审批。
+- 跟进队列状态：`QUEUED`、`DISPATCHED`、`CANCELLED`。
 
-同一根任务与委派子任务共享一笔持久预算，默认 12 次模型调用、32 个工具步骤，截止不晚于演练结束或受理后 15 分钟。自动摘要及格式修复也占用模型额度。调用 ID 在派发事务内预留，确认结果后结算；派发后失联记为未知占用，不返还也不自动重发。最近四轮工具签名参与无进展判断，以免 A/B 交替读取绕过终止条件。
+## 主循环
 
-挂起时不保留 worker。调度器按入队序号选择每个空闲任务族最早的可运行任务，领取事务在所有者锁内复核同族没有在途 worker。完成整批工具后若有其他任务族排队，当前任务释放 worker 并排到队尾，不打断模型流或半批工具。
+1. 解析本场演练已选模型；未配置个人模型时返回 `MODEL_UNAVAILABLE`。
+2. 启动任务时锁定会话：若已有活跃 `MAIN` 任务则拒绝并提示使用 `steer` 或跟进；否则补齐上一条助手消息未闭合的工具调用（`INTERRUPTED`），追加用户消息并创建任务。
+3. 每轮读取历史与摘要；上下文压力达到阈值时先压缩旧消息，再构造系统提示与协议消息。
+4. 流式调用模型，向前端推送文本、思考与工具参数增量；流式分片只用于展示，不单独持久化。
+5. 工具按模型返回顺序串行执行；每个工具完成后检查 `steer`、停止与取消。整批工具结果、未执行工具的合成结果、可选的 `steer` 用户消息以及任务终态在一个事务内提交，助手轮次与工具调用在同一批次原子落库。
+6. 无工具调用的助手消息直接结束任务；达到步骤上限、异常或取消时以 `FAILED` / `INTERRUPTED` / `CANCELLED` 收敛。
 
-## Loop 主流程与工具批次状态机
+## 工具目录
 
-```text
-准备上下文（系统指令 + Skill 目录 + 历史消息 + planningRevision）
-  → 调用模型（流式推送 copilot_preview，每 ≥2s 落盘检查点）
-  ├─ 无工具调用 → 输出最终回答，任务结束
-  └─ 工具调用批次（连续只读窗口最多 4 路并行，其余串行；结果按原始 position 落盘）
-       ├─ 检查点：停止？steer？演练暂停/到期？
-       ├─ 只读/搜索/受控测试 → 直接执行并回填结果
-       ├─ edit / write / bash（ASK 模式）→ 持久化提案，释放 Worker 等待人工审批
-       └─ 审批通过 / AUTO 模式 → 重验基线、权限与容量 → Go 原子执行 → 推进 planningRevision → 继续下一轮
-```
-
-## 关键设计与能力模块
-
-### 1. Pi 风格极简工具链与规划基线（`CopilotToolCatalog`）
-
-- **静态统一目录**：`CopilotToolCatalog` 集中声明每个工具的 schema、通道白名单（`MAIN / CHILD / BTW`）、参数限额与空间预留，替代早期散落各处的硬编码判断；用 `ToolOutcome(Suspended / Completed(outcomeCode))` 区分挂起等待与业务结果。
-- **核心工具**：
-  - `read`：单次最多 200 行 / 64 KiB，超限自动分页并提示续读位置；**只有 `read` 真实返回 `OK` 时，才按需加载对应目录的只读 `AGENTS.md`**。
-  - `grep`：Java 完成授权后以当前修订发起单次 `GrepWorkspace` RPC；Go 校验 `commit-*` 快照后直接按 `blobs/<sha256>` 扫描，由 Go 原生 `regexp.Compile`（RE2 线性时间引擎，天然无回溯 ReDoS 风险）作为唯一正则语法权威（支持 `foo|bar`、`class\s+Foo` 等常规正则），保留 512 字符模式上限、路径前缀、上下文、200 行与 64 KiB 上限，返回前重验修订；Java 返回前再次核对授权与修订。`find` 继续匹配已发布路径。
-  - `edit` / `write`：`edit` 优先精确替换；仅在未命中时尝试整行首尾空格/Tab 归一化后的唯一匹配，仍拒绝多处或重叠匹配，且按原文件偏移切片拼接，保留未修改区间的原始换行符（混合换行文件不会误改未选中行）。失败返回总行数和有界的建议重读行号，不回显整份源码。
-  - `edit` / `write` / `run_tests` / `bash` 的模型 schema 不暴露 `expected_revision`，服务端注入任务私有 `planningRevision`（旧格式显式传入版本不匹配仍返回 `REVISION_CONFLICT`）；对已有文件执行覆盖写或 `edit` 修改/删除时，按 **`path + contentSha256`** 校验该目标文件当前内容指纹已被本任务 `read` 读取（或由本任务刚成功写入更新），既防止盲写覆盖未观察内容，又消除“修改文件 A 推进全局 revision 导致已读且未变的文件 B 失效重读”的摩擦。
-  - `run_tests` / `bash` / `load_skill` / `read_source` / `read_evidence` / `delegate_task` / `web_search` / `web_read`（并保留历史工具名兼容）。
-
-连续只读工具（含历史别名、Skill、证据与 Web 读取）以最多 4 个为一个安全点窗口：短事务一次登记各自存储预留与 `RUNNING` 标记，事务外并发 IO，按 `position` 顺序逐一提交结果并推进游标。`steer` 在已登记窗口排空后、下一工具之前生效；等待期间轮询归属与停止，停止/中断取消未结束任务并沿用现有批次配对补齐及预留结算。已登记未完成的工具不自动重放（Web 调用可能计费）；写入、测试、命令和委派不进入并行窗口。
-
-### 2. 审批策略（`ASK` vs `AUTO`）
-
-- 默认 `ASK`，可由用户显式切换为 `AUTO`（模型无权自己开启）。模式以**提案服务端登记时刻**为准，切到 `AUTO` 不会自动批准之前已挂起的待审批提案。
-- 多文件提案整批原子成功或整批拒绝；拒绝时可附原因，模型可继续调整而不终止当前任务。已生效的修改可通过工作区历史安全撤销。
-
-### 3. 运行控制与多会话协作
-
-| 机制 | 行为定位 | 关键约束 |
+| 工具 | 作用 | 约束 |
 |---|---|---|
-| **`steer`** | 任务运行中途插队调整方向 | 在下一个安全点截断旧批次未执行工具（补齐 `NOT_EXECUTED` 保持配对）、作废待审批提案后重新规划 |
-| **`follow-up`** | 当前任务彻底结束后再执行的队列 | 绑定所属会话，按序派发；等待审批期间不会越过当前任务偷跑 |
-| **`New` / `Fork`** | 同一工作区上的多条对话分支 | `Fork` 必须落在工具调用与结果完整配对的安全点；**切换对话只换聊天，不复制或回滚代码文件** |
-| **`btw` 旁支** | 主线旁展开的只读技术讨论 | 不打断主任务执行，用户可选择将讨论结论显式带回主线 |
-| **`delegate_task`** | `EXECUTE`（默认）为单写 `CHILD`；`EXPLORE` 为只读调研 | 连续 Explore 请求最多 3 个一组原子启动，受 `root_task_id` 单族至多占 1 worker 约束并共享家族持久预算，全部收敛后按原 position 回填；每父任务累计最多 8 个，所有子任务均禁止递归委派 |
-| **上下文压缩与双轨预算** | Token 预算与 JSON 传输字节上限分离，先零调用 Micro-compaction，再按窗口压力决定 LLM 摘要 | Token 估算结合会话最近真实 `usage.inputTokens` 动态校准（系数限制在 `0.5~3.0` 并统一应用于主请求与摘要请求），仅与模型 `contextWindow` 比较；UTF-8 编码字节数仅与 `execution.contextBytes()` 比较，不再混用单位取 `Math.min`。最近 `recentUnits` 完整单元之外的大型可重读结果优先投影为约 512 字节证据指针 |
-| **Skill 快照** | 按需加载任务指导包 | 个人原件上限 50 个 / 5 MiB；任务启动时固定已启用版本快照，`steer` 不刷新 |
+| `list_files` | 列出路径与可编辑根 | 只读 |
+| `read_file` | 读取文件并记录 `path + contentSha256` 基线 | 只读；内容有界截断 |
+| `grep` | 工作区文本/正则检索 | 只读；Go 执行 RE2 正则 |
+| `read_skill` | 按名称加载用户已启用 Skill 全文 | 只读；内容有界 |
+| `web_search` | Tavily 检索 | 仅在配置 Key 时暴露；结果视为不可信证据 |
+| `edit_file` | 唯一精确子串替换 | 必须已读；文件内容变化则拒绝 |
+| `write_file` | 新建或覆盖文件 | 覆盖既有文件前必须已读且哈希仍匹配 |
+| `bash` | 开发容器命令 | `ASK` 模式需审批；路径与网络边界不变 |
+| `run_tests` | 权威隐藏测试 | 使用当前演练阶段与已保存版本 |
+| `spawn_subagent` | 只读子代理调研 | 子代理无写工具、无递归委派 |
 
-### 4. Explore 与工程态摘要边界
+- **读前写校验**：`read_file` 把当前内容哈希记录在任务内存；`edit_file` / `write_file` 在写入前重新读取并比对。`FILE_CHANGED_SINCE_READ` 要求模型重新读取，不允许盲覆盖。
+- **避免全局版本误伤**：校验针对目标文件的内容哈希，而不是只比较全局 `revision`；修改其他文件不会使已读且未变化的文件失效。
+- **编辑语义**：`edit_file` 只接受唯一匹配；找不到或多处匹配都返回错误并要求提供更多上下文。写入通过 `ApplyBatch` 以 `expectedRevision` 与 `fenceEpoch` 提交，走工作区同一套路径与容量校验。
+- **只读子代理**：子代理拥有独立 `SUBAGENT` 任务与有界步数，只收到任务提示与只读工具；其结论以有界文本回填父工具结果，不推进父任务写入基线。
 
-- `EXPLORE` 只允许读、检索、证据、Skill 与 Web 工具，服务端拒绝写入、测试、命令及递归委派；不推进父任务的写入规划基线。子任务仅收到有界目标和显式选取的上下文，主对话只接收有界最终结论和证据 ID。
-- Explore 窗口按原始工具位置登记并一次性停放父任务，所有子任务终态后在同一归属锁事务中登记回执、依序回填并唤醒。停止、演练结束及权限撤销会停止所有等待子任务；恢复只对账，不重发模型请求。V60 保留 EXECUTE 单等待/CHILD 单写约束，并以 1–3 槽位唯一索引约束 Explore 并发。
-- 摘要 JSON 仍为 `goal / decisions / changes / state / evidence` 五字段：保留文件路径与修改意图、精确验证命令及通过/失败/跳过信号、已证伪路径和下一步；提案、未知副作用与未运行验证不能写成成功事实。
+## 审批与运行控制
 
-## 只读遥测与回放
+- **审批模式**：每场演练持久化 `ASK` 或 `AUTO`。`ASK` 下 `edit_file`、`write_file`、`bash` 在执行前创建待决审批并暂停工具批次；`AUTO` 直接执行。模式由服务端登记时刻的演练设置决定，模型不能自行切换。
+- **审批结果**：`APPROVED` 继续执行；`REJECTED` 携带用户理由回填模型；`CANCELLED` 与 `STEERED` 作为合成工具结果关闭调用。审批等待超时按拒绝处理。
+- **`steer`**：在模型产出的工具批次执行前、工具执行中或审批等待期间到达，都会在安全点截断当前批次；未执行工具补 `STEERED` 结果，取消待决审批，把新指令作为用户消息追加并重新规划。
+- **停止**：`STOP` 通过控制总线送达任务所在实例，设置取消标记并中断工作线程；等待中的审批被唤醒为 `CANCELLED`，批次以合成结果闭合，任务进入 `CANCELLED`。停机时同样收敛所有在途任务。
+- **跟进**：仅在任务以 `COMPLETED` 结束且演练仍为 `ACTIVE` 时自动派发下一条排队请求；`steer` 与停止不会越过当前任务执行跟进。
+- **BTW**：与主任务并行的只读问答，单独持久化，不进入主对话上下文；每个会话同时只允许一个 BTW。用户可把结论显式带回主线（作为 `steer` 或新请求），不会自动合并。
+- **上下文压缩**：接近模型窗口上限时，把较早的消息总结为 `summaryText` 并推进 `summaryThroughSeq`，保留尾部完整消息；压缩失败不阻断主循环，下一轮可重试。
 
-`GET /api/exercises/{exerciseId}/copilot/telemetry` 校验演练归属，返回 `totals` 与最近 20 项 `recentTasks`。`GET /api/admin/metrics/copilot` 仅对 ADMIN 返回跨演练数值汇总。账本复用任务、轮次、工具与委派检查点；不为统计另发请求、不重放工具。只读窗口利用率为已登记读槽数 /（窗口数 × 4）；无窗口时为 null。模型、工具耗时为已观测生命周期之和（工具可能等待审批、并行时间会重叠），不是进程 CPU 时间。`chatInputTokens/chatOutputTokens/chatCacheReadTokens/chatCacheWriteTokens` 只累计 CHAT 已知值，全缺失为 null，不含 SUMMARY；要比较总用量请查 usage 按 purpose 的分组。`recoveredRevisionConflicts` 只计最终成功任务中，冲突后有后续轮次成功读、且再后续轮次出现同名同参数工具 OK 的冲突；两次相同冲突只归最近一次。放弃旧操作并直接回答不算重试成功。
+## 协议与思考字段
 
-设置 `COPILOT_IT_JDBC_URL` 指向可创建临时数据库的 PostgreSQL fixture 后运行 `CopilotReplayEvalTest`，结果位于 `backend/server/target/copilot-eval-report.{json,md}`。回放口径经 `familyEval` 统计全任务族累计模型调用、工具步数与请求/响应字节（不仅限于末次父消息），并与 `CopilotContextPlannerTest` 一并覆盖微压缩长/短轨迹配对消融；`DETERMINISTIC_SCRIPTED_BASELINE` 表示使用脚本模型而非供应商跑分，不配置测试数据库时跳过该 IT。
+- 支持 `OPENAI_CHAT`、`OPENAI_RESPONSES`、`ANTHROPIC` 三种协议；切换协议时历史仍按原协议持久化。
+- 仅当历史助手消息的 `providerProtocol` 与当前协议一致且带有原始思考签名时，才把思考块回放给模型；跨协议或无签名的思考文本不会伪造签名，也不会发送给供应商。
+- 工具调用与结果按供应商调用 ID 配对；取消、停止、`steer` 与恢复都会补齐未闭合调用，避免下一轮因“有调用无结果”被供应商拒绝。
+
+## 恢复与未知副作用
+
+- 任务运行期间在 Redis 维护租约并定期续租；实例崩溃后租约过期，后台扫描把失联的 `MAIN` 任务与仍活跃的 `SUBAGENT` 任务标记为 `INTERRUPTED`，并补齐未闭合工具调用。
+- 恢复只对账数据库与消息配对，不重新发送模型请求，也不自动重放可能已产生副作用的工具。
+- `bash` 与 `run_tests` 的结果以 Go 返回的受控摘要为准；进程中断时保留 `RUNNING`/未知状态提示，不推定成功。
+
+## 注入与数据边界
+
+- Skill 目录、压缩摘要、面试官用户消息与评测代码证据在进入提示时使用 `<untrusted_content>` 定界；内部闭合标签会被转义，防止逃逸。
+- 工具输出、Web 结果、工作区内容与会话历史都不是系统指令；系统提示要求模型把它们当作证据。
+- 审批只决定是否执行，不改变可编辑根、路径校验、禁网与容器隔离。
+- 真实模型 Key 不进入 Copilot 消息、日志或开发容器；需要 CLI 密钥时只注入短期代理令牌。
 
 ## 关键源码入口
 
-- Loop 核心：`CopilotCoordinator.java`、`CopilotRunner.java`、`CopilotPartialCapture.java`、`CopilotToolCatalog.java`、`CopilotToolExecutor.java`
-- 工具与审批：`CopilotReadTools.java`、`CopilotProposalPreparation.java`、`CopilotProposalService.java`、`CopilotApprovalModeService.java`
-- 控制与扩展：`CopilotSteerService.java`、`CopilotFollowupService.java`、`CopilotBtwService.java`、`CopilotDelegationService.java`、`CopilotCompactionService.java`、`CopilotSkillService.java`、`CopilotWebTools.java`
+- Loop 与恢复：`backend/server/src/main/java/ai/codecraft/copilot/CopilotAgentLoop.java`
+- 工具与审批：`backend/server/src/main/java/ai/codecraft/copilot/CopilotTools.java`
+- 持久化：`backend/server/src/main/java/ai/codecraft/copilot/CopilotStore.java`
+- HTTP 入口：`backend/server/src/main/java/ai/codecraft/copilot/CopilotController.java`
+- 系统提示：`backend/server/src/main/resources/prompts/copilot/system.txt`
