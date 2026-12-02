@@ -2,13 +2,26 @@ package ai.codecraft;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.model.LlmProxyController;
+import ai.codecraft.model.ModelConfigService;
+import ai.codecraft.model.ModelDtos.ChatResult;
+import ai.codecraft.model.ModelDtos.ModelProtocol;
+import ai.codecraft.model.ModelDtos.ModelTarget;
+import ai.codecraft.model.ModelDtos.StreamCallbacks;
+import ai.codecraft.model.ModelGateway;
+import ai.codecraft.model.ProxyTokenService;
 import ai.codecraft.model.SecretCipher;
 import ai.codecraft.model.SsrfGuard;
+import ai.codecraft.redis.RedisStateService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import dev.langchain4j.data.message.UserMessage;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -23,7 +36,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,6 +49,8 @@ import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 class SsrfAndCipherTest {
     private static final String STRONG_HEX_KEY =
@@ -329,6 +347,7 @@ class SsrfAndCipherTest {
             CountDownLatch accepted = new CountDownLatch(1);
             Thread acceptThread = Thread.ofVirtual().start(() -> {
                 try (Socket client = listener.accept()) {
+                    assertThat(client).isNotNull();
                     accepted.countDown();
                 } catch (Exception ignored) {
                     // closed on cleanup
@@ -373,6 +392,123 @@ class SsrfAndCipherTest {
                 conn.disconnect();
                 acceptThread.join(2000);
             }
+        }
+    }
+
+    @Test
+    void llmProxyControllerPinsResolvedIpAndPreventsDnsRebinding() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            byte[] payload = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        server.start();
+        try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+            int port = server.getAddress().getPort();
+            AtomicInteger dnsCalls = new AtomicInteger();
+            SsrfGuard.DnsResolver rebindingDns = host -> {
+                if (!"ollama".equals(host)) {
+                    throw new UnknownHostException(host);
+                }
+                if (dnsCalls.incrementAndGet() == 1) {
+                    return new InetAddress[]{InetAddress.getByAddress("ollama", new byte[]{127, 0, 0, 1})};
+                }
+                return new InetAddress[]{InetAddress.getByAddress("ollama", new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})};
+            };
+            AppProperties p = props(STRONG_HEX_KEY, true);
+            SsrfGuard guard = new SsrfGuard(p, rebindingDns);
+
+            ProxyTokenService tokenService = mock(ProxyTokenService.class);
+            ModelConfigService configService = mock(ModelConfigService.class);
+            RedisStateService redis = mock(RedisStateService.class);
+            UUID userId = UUID.randomUUID();
+            UUID exerciseId = UUID.randomUUID();
+            UUID modelId = UUID.randomUUID();
+            when(tokenService.verify("proxy-tok"))
+                .thenReturn(new ProxyTokenService.Claims(userId, exerciseId, modelId, 0L));
+            when(configService.resolvePersonal(userId, modelId)).thenReturn(new ModelTarget(
+                modelId, userId, "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+                "http://ollama:" + port + "/v1", "qwen2.5", "sk-real-secret",
+                32768, 4096, false, null, null, 0.2
+            ));
+
+            LlmProxyController controller = new LlmProxyController(
+                tokenService, configService, redis, guard, new ObjectMapper(), exec, p);
+
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/internal/llm-proxy/v1/chat/completions");
+            req.addHeader("Authorization", "Bearer proxy-tok");
+            req.setContentType("application/json");
+            req.setContent("{\"model\":\"qwen2.5\",\"messages\":[]}".getBytes(StandardCharsets.UTF_8));
+            MockHttpServletResponse res = new MockHttpServletResponse();
+
+            controller.forward(req, res);
+
+            assertThat(dnsCalls.get()).isEqualTo(1);
+            assertThat(res.getStatus()).isEqualTo(200);
+            assertThat(res.getContentAsString()).contains("\"content\":\"ok\"");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void modelGatewayPinsResolvedIpAndPreventsDnsRebinding() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            String sse = ""
+                + "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen2.5\","
+                + "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":null}]}\n\n"
+                + "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen2.5\","
+                + "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+                + "\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n"
+                + "data: [DONE]\n\n";
+            byte[] payload = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        server.start();
+        try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+            int port = server.getAddress().getPort();
+            AtomicInteger dnsCalls = new AtomicInteger();
+            SsrfGuard.DnsResolver rebindingDns = host -> {
+                if (!"ollama".equals(host)) {
+                    throw new UnknownHostException(host);
+                }
+                if (dnsCalls.incrementAndGet() == 1) {
+                    return new InetAddress[]{InetAddress.getByAddress("ollama", new byte[]{127, 0, 0, 1})};
+                }
+                return new InetAddress[]{InetAddress.getByAddress("ollama", new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})};
+            };
+            AppProperties p = props(STRONG_HEX_KEY, true);
+            SsrfGuard guard = new SsrfGuard(p, rebindingDns);
+            ModelConfigService configService = mock(ModelConfigService.class);
+            ModelGateway gateway = new ModelGateway(guard, configService, p, exec);
+
+            ModelTarget target = new ModelTarget(
+                UUID.randomUUID(), UUID.randomUUID(), "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+                "http://ollama:" + port + "/v1", "qwen2.5", "sk-real-secret",
+                32768, 4096, false, null, null, 0.2
+            );
+            StringBuilder streamed = new StringBuilder();
+            StreamCallbacks callbacks = new StreamCallbacks(streamed::append, ignored -> { }, ignored -> { });
+
+            ChatResult result = gateway.streamChat(
+                target.ownerUserId(), UUID.randomUUID(), "TEST", target,
+                List.of(UserMessage.from("hi")), List.of(), 64, callbacks
+            );
+
+            assertThat(dnsCalls.get()).isEqualTo(1);
+            assertThat(result.aiMessage().text()).isEqualTo("OK");
+            assertThat(streamed.toString()).isEqualTo("OK");
+        } finally {
+            server.stop(0);
         }
     }
 }

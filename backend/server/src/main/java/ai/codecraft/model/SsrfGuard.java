@@ -81,6 +81,7 @@ public class SsrfGuard {
             if (targetUri == null
                 || targetUri.getScheme() == null
                 || targetUri.getHost() == null
+                || targetUri.getUserInfo() != null
                 || !uri.getScheme().equalsIgnoreCase(targetUri.getScheme())
                 || !originalHost().equalsIgnoreCase(normalizeHost(targetUri.getHost()))
                 || effectivePort() != effectivePortOf(targetUri)) {
@@ -160,6 +161,50 @@ public class SsrfGuard {
             validateAddress(addr, allowExplicitLoopback, allowExplicitPrivate);
         }
         return new ValidatedEndpoint(uri, List.of(addrs));
+    }
+
+    /**
+     * Opens an HTTP/HTTPS connection pinned strictly to the pre-validated IP address in {@code endpoint},
+     * bypassing proxy/redirects and preventing DNS rebinding TOCTOU between validation and TCP connect.
+     */
+    public HttpURLConnection openPinnedConnection(
+        ValidatedEndpoint endpoint,
+        URI targetUri,
+        Duration connectTimeout,
+        Duration readTimeout
+    ) throws IOException {
+        Objects.requireNonNull(endpoint, "endpoint must not be null");
+        endpoint.assertMatchesEndpoint(targetUri);
+        int connectMs = toTimeoutMillis(connectTimeout, 15_000);
+        int readMs = toTimeoutMillis(readTimeout, 120_000);
+        if ("https".equalsIgnoreCase(targetUri.getScheme())) {
+            HttpsURLConnection conn = (HttpsURLConnection) targetUri.toURL().openConnection(Proxy.NO_PROXY);
+            conn.setSSLSocketFactory(new PinnedSslSocketFactory(endpoint.originalHost(), endpoint.pinnedAddress()));
+            configureConnection(conn, connectMs, readMs);
+            return conn;
+        }
+        URI pinnedUri = endpoint.pinnedUriFor(targetUri);
+        HttpURLConnection conn = (HttpURLConnection) pinnedUri.toURL().openConnection(Proxy.NO_PROXY);
+        configureConnection(conn, connectMs, readMs);
+        return conn;
+    }
+
+    private static void configureConnection(HttpURLConnection conn, int connectMs, int readMs) {
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
+        conn.setUseCaches(false);
+    }
+
+    private static int toTimeoutMillis(Duration timeout, int defaultMs) {
+        if (timeout == null) {
+            return defaultMs;
+        }
+        long ms = timeout.toMillis();
+        if (ms <= 0) {
+            return 1;
+        }
+        return (int) Math.min(Integer.MAX_VALUE, ms);
     }
 
     private InetAddress[] resolveHost(String host) {
