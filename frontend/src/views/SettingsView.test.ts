@@ -1,9 +1,8 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query';
 import { flushPromises, mount } from '@vue/test-utils';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter } from 'vue-router';
-import { useAuthStore } from '@/stores/auth';
 import type { ModelConfig } from '@/lib/types';
 import SettingsView from './SettingsView.vue';
 
@@ -31,7 +30,15 @@ const apiMocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@/lib/api', () => apiMocks);
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return {
+    ...actual,
+    authApi: apiMocks.authApi,
+    modelApi: apiMocks.modelApi,
+    skillApi: apiMocks.skillApi,
+  };
+});
 
 const passthrough = { template: '<div><slot /></div>' };
 
@@ -59,16 +66,13 @@ function model(overrides: Partial<ModelConfig> = {}): ModelConfig {
 
 async function mountSettings() {
   const pinia = createPinia();
-  setActivePinia(pinia);
-  const auth = useAuthStore();
-  auth.user = { id: 'user-1', username: 'root', role: 'ADMIN' };
 
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/', component: { template: '<div />' } },
-      { path: '/settings', component: { template: '<div />' } },
-      { path: '/login', component: { template: '<div />' } },
+      { path: '/', name: 'dashboard', component: { template: '<div />' } },
+      { path: '/settings', name: 'settings', component: { template: '<div />' } },
+      { path: '/login', name: 'login', component: { template: '<div />' } },
     ],
   });
   await router.push('/settings');
@@ -92,6 +96,7 @@ async function mountSettings() {
 
 describe('SettingsView', () => {
   beforeEach(() => {
+    apiMocks.authApi.me.mockResolvedValue({ id: 'user-1', username: 'root', role: 'ADMIN' });
     apiMocks.modelApi.listPersonal.mockResolvedValue([]);
     apiMocks.modelApi.usage.mockResolvedValue({
       totalCalls: 0,
