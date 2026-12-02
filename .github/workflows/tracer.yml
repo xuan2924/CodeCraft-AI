@@ -103,7 +103,9 @@ jobs:
         working-directory: backend/sandbox
         env:
           CODECRAFT_REAL_DOCKER_TEST: '1'
-        run: go test -count=1 -run 'TestRealDocker' -v ./internal/runner
+        run: |
+          export SANDBOX_CONTAINER_USER="$(id -u):$(id -g)"
+          go test -count=1 -run 'TestRealDocker' -v ./internal/runner
       - run: node scripts/verify.mjs --quick
         if: matrix.lane == 'quick'
       - name: Build smoke applications

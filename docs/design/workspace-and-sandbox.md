@@ -41,6 +41,7 @@ Go 不连接 PostgreSQL，也不能从 `NOT_FOUND` 推断 Java 侧意图；所�
 ## L2 权威测试容器
 
 - 每个演练复用一个热测容器，同一演练的并发创建被去重；容器从固定 runner 镜像启动，`NetworkMode=none`，`CapDrop=ALL`，`no-new-privileges`。
+- 容器默认使用镜像内的非 root 用户；需要与宿主 Go 进程共享 bind mount 的工作区或 Unix Socket 时，用 `SANDBOX_CONTAINER_USER=<uid>:<gid>` 对齐 UID/GID（测试与 Linux 开发环境）。
 - 只读挂载题目根到 `/opt/problems`；**不把题目复制进镜像**，开发容器也永远看不到该挂载。
 - Go 通过 Unix Socket 发送 `problemId`、`target`（`BASE` / `CHALLENGE`）、超时与候选文件；`HotTestDaemon` 只接受候选 `src/main/java/**` 源码，权威测试从题包 `tests/base` 或 `tests/challenge` 复制，用户自写测试不参与判定。
 - 编译在常驻 JVM 内完成；测试在隔离子 JVM 中运行，结果通过独立结果文件回传，避免标准输出伪造或截断。超时会强制终止子进程并返回 `TIMEOUT`；容器异常或取消后销毁该演练容器，下一次重新创建。

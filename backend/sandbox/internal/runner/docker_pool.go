@@ -60,7 +60,10 @@ type Config struct {
 	JavaInternalURL string
 	RpcKey          string
 	MaxContainers   int
-	LookupRuntime   func(problemID string) (RuntimeLimits, bool)
+	// ContainerUser optionally overrides the image user ("uid:gid"). Align it with the
+	// host user when bind-mounted workspaces or Unix sockets must be shared across UIDs.
+	ContainerUser string
+	LookupRuntime func(problemID string) (RuntimeLimits, bool)
 }
 
 type managedContainer struct {
@@ -715,6 +718,7 @@ func (p *DockerPool) buildTestContainerSpecForProblem(exerciseID, problemID, soc
 
 	ccfg := &container.Config{
 		Image: p.cfg.RunnerImage,
+		User:  p.cfg.ContainerUser,
 		Labels: map[string]string{
 			labelManaged:  "true",
 			labelExercise: exerciseID,
@@ -745,6 +749,7 @@ func (p *DockerPool) buildDevContainerSpecForProblem(exerciseID, problemID, wsDi
 	}
 	ccfg := &container.Config{
 		Image:      devImage,
+		User:       p.cfg.ContainerUser,
 		Cmd:        devContainerEntrypointCmd(),
 		WorkingDir: "/workspace",
 		Labels: map[string]string{
