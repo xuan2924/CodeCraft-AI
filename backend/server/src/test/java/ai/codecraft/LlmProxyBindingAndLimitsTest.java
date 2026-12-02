@@ -8,9 +8,11 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -34,10 +36,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -116,19 +116,13 @@ class LlmProxyBindingAndLimitsTest {
         };
     }
 
-    @SuppressWarnings("unchecked")
-    private static HttpResponse<InputStream> okStreamResponse(InputStream body) {
-        HttpResponse<InputStream> res = mock(HttpResponse.class);
-        when(res.statusCode()).thenReturn(200);
-        when(res.headers()).thenReturn(HttpHeaders.of(
-            Map.of("content-type", List.of("application/json")), (a, b) -> true));
-        when(res.body()).thenReturn(body);
-        return res;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static HttpResponse.BodyHandler<InputStream> anyStreamHandler() {
-        return any(HttpResponse.BodyHandler.class);
+    private static HttpURLConnection okPinnedConnection(InputStream body) throws IOException {
+        HttpURLConnection conn = mock(HttpURLConnection.class);
+        when(conn.getOutputStream()).thenReturn(OutputStream.nullOutputStream());
+        when(conn.getResponseCode()).thenReturn(200);
+        when(conn.getHeaderFields()).thenReturn(Map.of("content-type", List.of("application/json")));
+        when(conn.getInputStream()).thenReturn(body);
+        return conn;
     }
 
     private static ExerciseService activeExerciseService(UUID exerciseId, String state) {
@@ -151,10 +145,10 @@ class LlmProxyBindingAndLimitsTest {
         ModelConfigService configSvc = mock(ModelConfigService.class);
         ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, "ACTIVE");
         RedisStateService redis = mock(RedisStateService.class);
-        HttpClient http = mock(HttpClient.class);
+        SsrfGuard ssrfGuard = spy(new SsrfGuard(p));
 
         MockMvc mvc = buildMvc(new LlmProxyController(
-            tokenSvc, configSvc, exerciseSvc, redis, new SsrfGuard(p), http, new ObjectMapper(), directExecutor(), p));
+            tokenSvc, configSvc, exerciseSvc, redis, ssrfGuard, new ObjectMapper(), directExecutor(), p));
 
         String tokenForA = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
 
@@ -191,7 +185,7 @@ class LlmProxyBindingAndLimitsTest {
             EXERCISE_A.toString(), "g8dGMBrt4-L0QRy5gr0_P0ZXoH1z9ZJU-SEQ6iUkKeE", RPC_KEY))
             .isTrue();
 
-        verify(http, never()).send(any(HttpRequest.class), anyStreamHandler());
+        verify(ssrfGuard, never()).openPinnedConnection(any(), any(), any(), any());
         verify(redis, never()).checkRateLimit(any(), any(), anyInt(), org.mockito.ArgumentMatchers.anyDouble());
     }
 
@@ -202,7 +196,7 @@ class LlmProxyBindingAndLimitsTest {
         ProxyTokenService tokenSvc = new ProxyTokenService(p, clock);
         ModelConfigService configSvc = mock(ModelConfigService.class);
         RedisStateService redis = mock(RedisStateService.class);
-        HttpClient http = mock(HttpClient.class);
+        SsrfGuard ssrfGuard = spy(new SsrfGuard(p));
 
         String token = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
         String sigForA = ProxyTokenService.signBridgeExercise(EXERCISE_A.toString(), RPC_KEY);
@@ -210,7 +204,7 @@ class LlmProxyBindingAndLimitsTest {
         for (String nonActive : new String[]{"READY", "ENDED", null}) {
             ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, nonActive);
             MockMvc mvc = buildMvc(new LlmProxyController(
-                tokenSvc, configSvc, exerciseSvc, redis, new SsrfGuard(p), http, new ObjectMapper(), directExecutor(), p));
+                tokenSvc, configSvc, exerciseSvc, redis, ssrfGuard, new ObjectMapper(), directExecutor(), p));
 
             mvc.perform(post("/internal/llm-proxy/v1/chat/completions")
                     .header("Authorization", "Bearer " + token)
@@ -221,7 +215,7 @@ class LlmProxyBindingAndLimitsTest {
                 .andExpect(status().isForbidden());
         }
 
-        verify(http, never()).send(any(HttpRequest.class), anyStreamHandler());
+        verify(ssrfGuard, never()).openPinnedConnection(any(), any(), any(), any());
     }
 
     @Test
@@ -232,20 +226,20 @@ class LlmProxyBindingAndLimitsTest {
         ModelConfigService configSvc = mock(ModelConfigService.class);
         ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, "ACTIVE");
         RedisStateService redis = mock(RedisStateService.class);
-        HttpClient http = mock(HttpClient.class);
+        SsrfGuard ssrfGuard = spy(new SsrfGuard(p));
 
         ModelTarget target = sampleTarget("http://127.0.0.1:11434/v1");
         when(configSvc.resolvePersonal(USER_ID, MODEL_ID)).thenReturn(target);
         String upstreamJson = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}],"
             + "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8}}";
-        HttpResponse<InputStream> okRes1 = okStreamResponse(
+        HttpURLConnection okConn1 = okPinnedConnection(
             new ByteArrayInputStream(upstreamJson.getBytes(StandardCharsets.UTF_8)));
-        HttpResponse<InputStream> okRes2 = okStreamResponse(
+        HttpURLConnection okConn2 = okPinnedConnection(
             new ByteArrayInputStream(upstreamJson.getBytes(StandardCharsets.UTF_8)));
-        when(http.send(any(HttpRequest.class), anyStreamHandler())).thenReturn(okRes1).thenReturn(okRes2);
+        doReturn(okConn1, okConn2).when(ssrfGuard).openPinnedConnection(any(), any(), any(), any());
 
         MockMvc mvc = buildMvc(new LlmProxyController(
-            tokenSvc, configSvc, exerciseSvc, redis, new SsrfGuard(p), http, new ObjectMapper(), directExecutor(), p));
+            tokenSvc, configSvc, exerciseSvc, redis, ssrfGuard, new ObjectMapper(), directExecutor(), p));
 
         String token = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
         String sigForA = ProxyTokenService.signBridgeExercise(EXERCISE_A.toString(), RPC_KEY);
@@ -360,14 +354,13 @@ class LlmProxyBindingAndLimitsTest {
         ProxyTokenService tokenSvc = new ProxyTokenService(p, clock);
         ModelConfigService configSvc = mock(ModelConfigService.class);
         ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, "ACTIVE");
-        HttpClient http = mock(HttpClient.class);
         when(configSvc.resolvePersonal(USER_ID, MODEL_ID)).thenReturn(sampleTarget("http://127.0.0.1:11434/v1"));
 
         // Pre-seed bucket at 0 tokens for USER_ID
         buckets.put("cc:rl:llm-proxy:" + USER_ID, new double[]{0.0, clock.millis()});
 
         MockMvc mvc = buildMvc(new LlmProxyController(
-            tokenSvc, configSvc, exerciseSvc, redisSvc, new SsrfGuard(p), http, new ObjectMapper(), directExecutor(), p));
+            tokenSvc, configSvc, exerciseSvc, redisSvc, new SsrfGuard(p), new ObjectMapper(), directExecutor(), p));
 
         String token = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
         String sigForA = ProxyTokenService.signBridgeExercise(EXERCISE_A.toString(), RPC_KEY);
@@ -392,14 +385,13 @@ class LlmProxyBindingAndLimitsTest {
         ModelConfigService configSvc = mock(ModelConfigService.class);
         ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, "ACTIVE");
         RedisStateService redis = mock(RedisStateService.class);
-        HttpClient http = mock(HttpClient.class);
 
         ModelTarget ssrfTarget = sampleTarget("http://169.254.169.254/latest/meta-data");
         when(configSvc.resolvePersonal(USER_ID, MODEL_ID)).thenReturn(ssrfTarget);
 
         MockMvc strictMvc = buildMvc(new LlmProxyController(
             tokenSvc, configSvc, exerciseSvc, redis, new SsrfGuard(strictProps),
-            http, new ObjectMapper(), directExecutor(), strictProps));
+            new ObjectMapper(), directExecutor(), strictProps));
 
         String token = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
         String sigForA = ProxyTokenService.signBridgeExercise(EXERCISE_A.toString(), RPC_KEY);
@@ -432,12 +424,13 @@ class LlmProxyBindingAndLimitsTest {
                 throw new IOException("upstream reset mid-stream");
             }
         };
-        HttpResponse<InputStream> streamRes = okStreamResponse(failingStream);
-        when(http.send(any(HttpRequest.class), anyStreamHandler())).thenReturn(streamRes);
+        SsrfGuard localGuard = spy(new SsrfGuard(localProps));
+        HttpURLConnection streamConn = okPinnedConnection(failingStream);
+        doReturn(streamConn).when(localGuard).openPinnedConnection(any(), any(), any(), any());
 
         MockMvc localMvc = buildMvc(new LlmProxyController(
-            tokenSvc, streamConfigSvc, exerciseSvc, redis, new SsrfGuard(localProps),
-            http, new ObjectMapper(), directExecutor(), localProps));
+            tokenSvc, streamConfigSvc, exerciseSvc, redis, localGuard,
+            new ObjectMapper(), directExecutor(), localProps));
 
         localMvc.perform(post("/internal/llm-proxy/v1/chat/completions")
                 .header("Authorization", "Bearer " + token)
@@ -460,8 +453,8 @@ class LlmProxyBindingAndLimitsTest {
                 throw new IOException("upstream closed before first byte");
             }
         };
-        HttpResponse<InputStream> immediateRes = okStreamResponse(immediateFailStream);
-        when(http.send(any(HttpRequest.class), anyStreamHandler())).thenReturn(immediateRes);
+        HttpURLConnection immediateConn = okPinnedConnection(immediateFailStream);
+        doReturn(immediateConn).when(localGuard).openPinnedConnection(any(), any(), any(), any());
         localMvc.perform(post("/internal/llm-proxy/v1/chat/completions")
                 .header("Authorization", "Bearer " + token)
                 .header(ProxyTokenService.BRIDGE_EXERCISE_HEADER, EXERCISE_A.toString())
@@ -485,7 +478,7 @@ class LlmProxyBindingAndLimitsTest {
         ModelConfigService configSvc = mock(ModelConfigService.class);
         ExerciseService exerciseSvc = activeExerciseService(EXERCISE_A, "ACTIVE");
         RedisStateService redis = mock(RedisStateService.class);
-        HttpClient http = mock(HttpClient.class);
+        SsrfGuard ssrfGuard = spy(new SsrfGuard(p));
 
         ModelTarget target = sampleTarget("http://127.0.0.1:11434/v1");
         when(configSvc.resolvePersonal(USER_ID, MODEL_ID)).thenReturn(target);
@@ -493,12 +486,12 @@ class LlmProxyBindingAndLimitsTest {
             .when(configSvc).recordUsage(any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), anyLong(), any());
 
         String responseBody = "{\"id\":\"resp-1\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}";
-        HttpResponse<InputStream> okRes = okStreamResponse(
+        HttpURLConnection okConn = okPinnedConnection(
             new ByteArrayInputStream(responseBody.getBytes(StandardCharsets.UTF_8)));
-        when(http.send(any(HttpRequest.class), anyStreamHandler())).thenReturn(okRes);
+        doReturn(okConn).when(ssrfGuard).openPinnedConnection(any(), any(), any(), any());
 
         MockMvc mvc = buildMvc(new LlmProxyController(
-            tokenSvc, configSvc, exerciseSvc, redis, new SsrfGuard(p), http, new ObjectMapper(), directExecutor(), p));
+            tokenSvc, configSvc, exerciseSvc, redis, ssrfGuard, new ObjectMapper(), directExecutor(), p));
 
         String token = tokenSvc.issue(USER_ID, EXERCISE_A, MODEL_ID);
         String sigForA = ProxyTokenService.signBridgeExercise(EXERCISE_A.toString(), RPC_KEY);
