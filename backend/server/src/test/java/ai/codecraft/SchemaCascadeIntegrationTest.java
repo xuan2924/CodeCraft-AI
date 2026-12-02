@@ -10,6 +10,9 @@ import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.copilot.CopilotDtos.MessageView;
+import ai.codecraft.copilot.CopilotDtos.ToolCallRecord;
+import ai.codecraft.copilot.CopilotStore;
 import ai.codecraft.exercise.ExerciseDtos.CreateExerciseRequest;
 import ai.codecraft.exercise.ExerciseService;
 import ai.codecraft.exercise.ProblemCatalog;
@@ -97,7 +100,7 @@ class SchemaCascadeIntegrationTest {
             .load();
         flyway.clean();
         var result = flyway.migrate();
-        assertThat(result.migrationsExecuted).isEqualTo(1);
+        assertThat(result.migrationsExecuted).isEqualTo(2);
         jdbc = JdbcClient.create(dataSource);
     }
 
@@ -118,6 +121,26 @@ class SchemaCascadeIntegrationTest {
     void truncateTables() {
         jdbc.sql("TRUNCATE TABLE users CASCADE").update();
         jdbc.sql("TRUNCATE TABLE model_configs CASCADE").update();
+    }
+
+    @Test
+    void copilotStorePersistsAndReadsThinkingSignature() {
+        UUID userId = insertUser("sig-user");
+        UUID exerciseId = insertExercise(userId, "ACTIVE", null);
+        UUID convId = insertConversation(exerciseId);
+        UUID taskId = insertTask(exerciseId, convId, null, "MAIN", "RUNNING");
+
+        CopilotStore store = new CopilotStore(jdbc, new ObjectMapper().findAndRegisterModules());
+        store.commitAssistantTurnBatch(
+            convId, taskId, "answer", "chain of thought", "sig-roundtrip",
+            List.of(new ToolCallRecord("call-1", "read_file", "{\"path\":\"A.java\"}")),
+            "ANTHROPIC", List.of(), null, null, null, null);
+
+        MessageView assistant = store.listMessages(convId).stream()
+            .filter(m -> "ASSISTANT".equals(m.role()))
+            .findFirst().orElseThrow();
+        assertThat(assistant.thinking()).isEqualTo("chain of thought");
+        assertThat(assistant.thinkingSignature()).isEqualTo("sig-roundtrip");
     }
 
     @Test

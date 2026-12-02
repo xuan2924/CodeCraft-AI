@@ -217,11 +217,17 @@ export const copilotApi = {
       method: 'DELETE',
       controlToken,
     }),
-  decideApproval: (exerciseId: string, controlToken: string, approvalId: string, approved: boolean) =>
+  decideApproval: (
+    exerciseId: string,
+    controlToken: string,
+    approvalId: string,
+    approved: boolean,
+    reason = '',
+  ) =>
     request<void>(`/api/exercises/${exerciseId}/copilot/approvals`, {
       method: 'POST',
       controlToken,
-      body: { approvalId, approved },
+      body: { approvalId, approved, reason },
     }),
   askBtw: (exerciseId: string, convId: string, controlToken: string, prompt: string) =>
     request<BtwMessage>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/btw`, {

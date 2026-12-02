@@ -16,6 +16,7 @@ import ai.codecraft.copilot.CopilotStore.BatchCommitResult;
 import ai.codecraft.copilot.CopilotStore.MainRecoveryResult;
 import ai.codecraft.copilot.CopilotStore.StartedMainTask;
 import ai.codecraft.copilot.CopilotStore.ToolResultDraft;
+import ai.codecraft.copilot.CopilotTools.ApprovalResult;
 import ai.codecraft.copilot.CopilotTools.SubagentOutcome;
 import ai.codecraft.copilot.CopilotTools.ToolContext;
 import ai.codecraft.copilot.CopilotTools.ToolOutcome;
@@ -82,6 +83,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class CopilotAgentLoop {
     private static final Logger LOG = LoggerFactory.getLogger(CopilotAgentLoop.class);
+    /** LangChain4j attribute key used by the Anthropic mapper to round-trip thinking blocks. */
+    static final String THINKING_SIGNATURE_ATTRIBUTE = "thinking_signature";
 
     private final CopilotStore store;
     private final CopilotTools tools;
@@ -106,7 +109,9 @@ public class CopilotAgentLoop {
     private final Set<CompletableFuture<Void>> inFlightRuns = ConcurrentHashMap.newKeySet();
     private final Set<BtwRun> inFlightBtw = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
-    private final ConcurrentHashMap<String, CompletableFuture<Boolean>> pendingApprovals = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, PendingApproval> pendingApprovals = new ConcurrentHashMap<>();
+
+    private record PendingApproval(UUID conversationId, CompletableFuture<ApprovalResult> future) {}
     private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "copilot-lease");
         t.setDaemon(true);
@@ -218,7 +223,7 @@ public class CopilotAgentLoop {
                 t.interrupt();
             }
         });
-        pendingApprovals.values().forEach(f -> f.complete(false));
+        pendingApprovals.values().forEach(p -> p.future().complete(ApprovalResult.cancelled()));
         leaseScheduler.shutdownNow();
 
         List<CompletableFuture<Void>> pending = new ArrayList<>(inFlightRuns);
@@ -313,10 +318,15 @@ public class CopilotAgentLoop {
     }
 
     public void decideApproval(UserSession user, UUID exerciseId, String controlToken, ApprovalDecisionRequest req) {
+        if (req == null || req.approvalId() == null || req.approvalId().isBlank()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "approvalId is required");
+        }
         exercises.requireOwned(user.userId(), exerciseId);
         exercises.verifyControl(user.userId(), exerciseId, controlToken);
         String action = req.approved() ? "APPROVE" : "REJECT";
-        controlBus.send(exerciseId, action, Map.of("approvalId", req.approvalId()));
+        controlBus.send(exerciseId, action, Map.of(
+            "approvalId", req.approvalId(),
+            "reason", req.reason() == null ? "" : req.reason()));
     }
 
     /** BTW: Parallel read-only side question that never blocks or mutates the main conversation thread. */
@@ -494,7 +504,10 @@ public class CopilotAgentLoop {
 
                 AiMessage ai = res.aiMessage();
                 String text = ai != null && ai.text() != null ? ai.text() : textBuf.toString();
-                String thinking = thinkBuf.isEmpty() ? null : thinkBuf.toString();
+                String thinking = !thinkBuf.isEmpty()
+                    ? thinkBuf.toString()
+                    : (ai != null && ai.thinking() != null && !ai.thinking().isBlank() ? ai.thinking() : null);
+                String thinkingSignature = extractThinkingSignature(ai);
                 List<ToolCallRecord> calls = extractToolCalls(ai);
 
                 // Check steer before executing tools
@@ -502,7 +515,7 @@ public class CopilotAgentLoop {
                 if (steered != null) {
                     runDbPreservingInterrupt(() -> {
                         BatchCommitResult committed = store.commitAssistantTurnBatch(
-                            convId, task.id(), text, thinking, calls, target.protocol().name(),
+                            convId, task.id(), text, thinking, thinkingSignature, calls, target.protocol().name(),
                             List.of(), calls.isEmpty() ? null : "STEERED", steered, null, null);
                         broadcastMessages(ex.id(), committed.persistedMessages());
                         return committed;
@@ -514,7 +527,7 @@ public class CopilotAgentLoop {
                     String terminal = isCancelled(run) ? "CANCELLED" : "COMPLETED";
                     runDbPreservingInterrupt(() -> {
                         BatchCommitResult committed = store.commitAssistantTurnBatch(
-                            convId, task.id(), text, thinking, List.of(), target.protocol().name(),
+                            convId, task.id(), text, thinking, thinkingSignature, List.of(), target.protocol().name(),
                             List.of(), null, null, terminal, null);
                         broadcastMessages(ex.id(), committed.persistedMessages());
                         return committed;
@@ -567,6 +580,13 @@ public class CopilotAgentLoop {
                         }
                         break;
                     }
+                    // A steer that arrives while a tool (e.g. approval wait) is in flight closes the batch.
+                    String steerAfterTool = run.steerPrompt.getAndSet(null);
+                    if (steerAfterTool != null) {
+                        closureReason = "STEERED";
+                        midSteerPrompt = steerAfterTool;
+                        break;
+                    }
                 }
 
                 if (batchError == null && isCancelled(run)) {
@@ -580,7 +600,7 @@ public class CopilotAgentLoop {
                 final String finalErrorMsg = errorMsg;
                 runDbPreservingInterrupt(() -> {
                     BatchCommitResult resBatch = store.commitAssistantTurnBatch(
-                        convId, task.id(), text, thinking, calls, target.protocol().name(),
+                        convId, task.id(), text, thinking, thinkingSignature, calls, target.protocol().name(),
                         executedResults, finalClosureReason, finalMidSteerPrompt, batchTerminalState, finalErrorMsg);
                     broadcastMessages(ex.id(), resBatch.persistedMessages());
                     return resBatch;
@@ -680,7 +700,8 @@ public class CopilotAgentLoop {
         msgs.add(UserMessage.from(prompt));
 
         Map<String, String> hashes = new ConcurrentHashMap<>();
-        ToolContext roCtx = new ToolContext(userId, ex, fence, true, hashes, (n, a) -> false, p -> new SubagentOutcome(null, ""));
+        ToolContext roCtx = new ToolContext(userId, ex, fence, true, hashes,
+            (n, a) -> ApprovalResult.cancelled(), p -> new SubagentOutcome(null, ""));
         String summary = "Subagent reached step limit without final answer.";
         String state = "COMPLETED";
         List<ToolCallRecord> activeCalls = List.of();
@@ -777,12 +798,15 @@ public class CopilotAgentLoop {
         return closed;
     }
 
-    private boolean awaitApproval(
+    private ApprovalResult awaitApproval(
         UUID exerciseId, UUID convId, UUID taskId, String toolName, Map<String, Object> args, ActiveRun run
     ) {
+        if (run.cancelled.get() || Thread.currentThread().isInterrupted()) {
+            return ApprovalResult.cancelled();
+        }
         String approvalId = UUID.randomUUID().toString();
-        CompletableFuture<Boolean> future = new CompletableFuture<>();
-        pendingApprovals.put(approvalId, future);
+        CompletableFuture<ApprovalResult> future = new CompletableFuture<>();
+        pendingApprovals.put(approvalId, new PendingApproval(convId, future));
         store.updateTaskState(taskId, "WAITING_APPROVAL", null, null);
         sseHub.broadcast(exerciseId, "copilot_approval_required", Map.of(
             "approvalId", approvalId,
@@ -792,16 +816,36 @@ public class CopilotAgentLoop {
             "args", args
         ));
         try {
-            Boolean decision = future.get(10, TimeUnit.MINUTES);
-            return Boolean.TRUE.equals(decision) && !run.cancelled.get();
+            ApprovalResult decision = future.get(10, TimeUnit.MINUTES);
+            if (decision.isApproved() && run.cancelled.get()) {
+                return ApprovalResult.cancelled();
+            }
+            return decision;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return ApprovalResult.cancelled();
+        } catch (TimeoutException ex) {
+            return ApprovalResult.rejected("Approval timed out");
         } catch (Exception ex) {
-            return false;
+            return ApprovalResult.cancelled();
         } finally {
             pendingApprovals.remove(approvalId);
-            if (!run.cancelled.get()) {
+            if (!run.cancelled.get() && !Thread.currentThread().isInterrupted()) {
                 store.updateTaskState(taskId, "RUNNING", null, null);
             }
         }
+    }
+
+    /** Wakes every approval wait belonging to a conversation (STEER/CANCELLED must not leave a 10-minute hang). */
+    private void closePendingApprovals(UUID convId, ApprovalResult result) {
+        if (convId == null) {
+            return;
+        }
+        pendingApprovals.forEach((id, pending) -> {
+            if (convId.equals(pending.conversationId())) {
+                pending.future().complete(result);
+            }
+        });
     }
 
     private void onControlCommand(UUID exerciseId, JsonNode node) {
@@ -817,6 +861,7 @@ public class CopilotAgentLoop {
                         t.interrupt();
                     }
                 }
+                closePendingApprovals(convId, ApprovalResult.cancelled());
             }
             case "STEER" -> {
                 UUID convId = parseUuid(node.path("conversationId").asText(""));
@@ -824,12 +869,15 @@ public class CopilotAgentLoop {
                 if (run != null) {
                     run.steerPrompt.set(node.path("prompt").asText(""));
                 }
+                closePendingApprovals(convId, ApprovalResult.steered());
             }
             case "APPROVE", "REJECT" -> {
                 String approvalId = node.path("approvalId").asText("");
-                CompletableFuture<Boolean> f = pendingApprovals.remove(approvalId);
-                if (f != null) {
-                    f.complete("APPROVE".equals(action));
+                PendingApproval pending = pendingApprovals.remove(approvalId);
+                if (pending != null) {
+                    pending.future().complete("APPROVE".equals(action)
+                        ? ApprovalResult.approved()
+                        : ApprovalResult.rejected(node.path("reason").asText("")));
                 }
             }
             default -> { }
@@ -915,7 +963,7 @@ public class CopilotAgentLoop {
 
     // --- Context Building & 80% Inline Compaction ---
 
-    private List<ChatMessage> buildWireMessages(
+    List<ChatMessage> buildWireMessages(
         UUID userId, ExerciseView ex, ConversationView conv, List<MessageView> history, ModelTarget target
     ) {
         List<ChatMessage> out = new ArrayList<>();
@@ -950,9 +998,13 @@ public class CopilotAgentLoop {
                     m.content()));
                 case "ASSISTANT" -> {
                     AiMessage.Builder b = AiMessage.builder().text(m.content() == null ? "" : m.content());
-                    // Cross-provider sanitization: only send thinking when protocol matches!
-                    if (m.thinking() != null && !m.thinking().isBlank() && activeProto.equals(m.providerProtocol())) {
+                    // Providers reject replayed thinking without its signature (Anthropic 400) and
+                    // cross-protocol history is meaningless, so only signed same-protocol blocks survive.
+                    if (m.thinking() != null && !m.thinking().isBlank()
+                        && m.thinkingSignature() != null && !m.thinkingSignature().isBlank()
+                        && activeProto.equals(m.providerProtocol())) {
                         b.thinking(m.thinking());
+                        b.attributes(Map.of(THINKING_SIGNATURE_ATTRIBUTE, m.thinkingSignature()));
                     }
                     if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
                         List<ToolExecutionRequest> reqs = m.toolCalls().stream()
@@ -969,7 +1021,7 @@ public class CopilotAgentLoop {
         return out;
     }
 
-    private void compactInline(UUID userId, UUID exerciseId, ModelTarget target, ConversationView conv, List<MessageView> history) {
+    void compactInline(UUID userId, UUID exerciseId, ModelTarget target, ConversationView conv, List<MessageView> history) {
         int keepTail = 6;
         int cutoffIdx = history.size() - keepTail;
         if (cutoffIdx <= 0) {
@@ -983,6 +1035,11 @@ public class CopilotAgentLoop {
             return;
         }
         int newThroughSeq = history.get(cutoffIdx - 1).seq();
+        // Tail tool batches can pin the cutoff at an already-summarized position; without this guard
+        // every step would re-run compaction against the same window forever.
+        if (newThroughSeq <= conv.summaryThroughSeq()) {
+            return;
+        }
         StringBuilder transcript = new StringBuilder();
         if (conv.summaryText() != null && !conv.summaryText().isBlank()) {
             transcript.append("Previous summary:\n").append(conv.summaryText()).append("\n\n");
@@ -1026,6 +1083,14 @@ public class CopilotAgentLoop {
             }
         }
         return chars / 3;
+    }
+
+    private static String extractThinkingSignature(AiMessage ai) {
+        if (ai == null) {
+            return null;
+        }
+        String signature = ai.attribute(THINKING_SIGNATURE_ATTRIBUTE, String.class);
+        return signature == null || signature.isBlank() ? null : signature;
     }
 
     private static List<ToolCallRecord> extractToolCalls(AiMessage ai) {

@@ -33,10 +33,11 @@ const emit = defineEmits<{
   cancelFollowup: [id: string];
   stop: [];
   approve: [approvalId: string];
-  reject: [approvalId: string];
+  reject: [approvalId: string, reason: string];
 }>();
 
 const input = ref('');
+const rejectReason = ref('');
 const scrollEl = ref<HTMLDivElement | null>(null);
 
 watch(
@@ -65,6 +66,19 @@ function submitFollowup() {
   if (!val || props.disabled) return;
   input.value = '';
   emit('followup', val);
+}
+
+function approvePending() {
+  if (!props.pendingApproval) return;
+  rejectReason.value = '';
+  emit('approve', props.pendingApproval.approvalId);
+}
+
+function rejectPending() {
+  if (!props.pendingApproval) return;
+  const reason = rejectReason.value.trim();
+  rejectReason.value = '';
+  emit('reject', props.pendingApproval.approvalId, reason);
 }
 </script>
 
@@ -170,16 +184,27 @@ function submitFollowup() {
           <span>需要审批：{{ pendingApproval.toolName }}</span>
         </div>
         <pre class="mt-1.5 max-h-32 overflow-auto rounded bg-slate-950/80 p-2 font-mono text-[11px] text-slate-200">{{ JSON.stringify(pendingApproval.args, null, 2) }}</pre>
+        <label
+          class="mt-2 block text-[11px] text-amber-200/80"
+          for="approval-reject-reason"
+        >拒绝理由（可选，将完整反馈给模型）</label>
+        <input
+          id="approval-reject-reason"
+          v-model="rejectReason"
+          type="text"
+          placeholder="例如：这是遗留文件，请改用新增方法"
+          class="mt-1 w-full rounded border border-amber-500/30 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+        >
         <div class="mt-2 flex gap-2">
           <button
             class="flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500"
-            @click="emit('approve', pendingApproval.approvalId)"
+            @click="approvePending"
           >
             <Check class="h-3.5 w-3.5" /> 批准执行
           </button>
           <button
             class="flex items-center gap-1 rounded bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500"
-            @click="emit('reject', pendingApproval.approvalId)"
+            @click="rejectPending"
           >
             <X class="h-3.5 w-3.5" /> 拒绝
           </button>
