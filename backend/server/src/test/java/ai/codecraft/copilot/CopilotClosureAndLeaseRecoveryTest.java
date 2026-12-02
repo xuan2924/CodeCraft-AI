@@ -1,9 +1,11 @@
 package ai.codecraft.copilot;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -16,6 +18,7 @@ import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.copilot.CopilotAgentLoop.SubagentRunResult;
+import ai.codecraft.copilot.CopilotDtos.ApprovalDecisionRequest;
 import ai.codecraft.copilot.CopilotDtos.BtwMessageView;
 import ai.codecraft.copilot.CopilotDtos.ConversationView;
 import ai.codecraft.copilot.CopilotDtos.FollowupView;
@@ -71,6 +74,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 class CopilotClosureAndLeaseRecoveryTest {
@@ -270,6 +274,7 @@ class CopilotClosureAndLeaseRecoveryTest {
             UUID taskId,
             String assistantContent,
             String assistantThinking,
+            String assistantThinkingSignature,
             List<ToolCallRecord> toolCalls,
             String providerProtocol,
             List<ToolResultDraft> executedToolResults,
@@ -286,7 +291,7 @@ class CopilotClosureAndLeaseRecoveryTest {
                     UUID.randomUUID(), convId, seq++, "ASSISTANT",
                     assistantContent == null ? "" : assistantContent, assistantThinking,
                     toolCalls == null ? List.of() : List.copyOf(toolCalls),
-                    null, null, providerProtocol, null, clock.instant()));
+                    null, null, providerProtocol, null, clock.instant(), assistantThinkingSignature));
 
                 Set<String> closedIds = new HashSet<>();
                 if (executedToolResults != null) {
@@ -486,6 +491,12 @@ class CopilotClosureAndLeaseRecoveryTest {
                 }
                 return Optional.empty();
             }
+        }
+
+        @Override
+        public void updateSummary(UUID convId, String summaryText, int throughSeq) {
+            conversations.computeIfPresent(convId, (id, c) -> new ConversationView(
+                c.id(), c.exerciseId(), c.title(), summaryText, throughSeq, c.createdAt(), c.updatedAt()));
         }
 
         @Override
@@ -744,6 +755,536 @@ class CopilotClosureAndLeaseRecoveryTest {
 
         assertThat(secondTurnWire.stream().filter(m -> m instanceof ToolExecutionResultMessage).count()).isEqualTo(2);
         assertThat(secondTurnWire.getLast()).isInstanceOf(UserMessage.class);
+    }
+
+    @Test
+    void compactionBacksOffTailToolBatchSoWireHistoryStaysClosed() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        ConversationView conv = store.createConversation(exId, "Default");
+        UUID convId = conv.id();
+
+        store.appendMessage(convId, "USER", "u1", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a1", null,
+            List.of(new ToolCallRecord("c1", "read_file", "{}")), null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "TOOL", "r1", null, null, "c1", "read_file", null, null);
+        store.appendMessage(convId, "USER", "u2", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a2", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "ASSISTANT", "a3", null,
+            List.of(new ToolCallRecord("c3", "read_file", "{}"), new ToolCallRecord("c4", "read_file", "{}")),
+            null, null, ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "TOOL", "r3", null, null, "c3", "read_file", null, null);
+        store.appendMessage(convId, "TOOL", "r4", null, null, "c4", "read_file", null, null);
+        store.appendMessage(convId, "USER", "u3", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a4", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u4", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a5", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        List<MessageView> history = store.listMessages(convId);
+
+        UUID exIdFinal = exId;
+        ExerciseView ex = new ExerciseView(
+            exIdFinal, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "AUTO", clock.instant(), clock.instant());
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), any(), any(), any()))
+            .thenAnswer(inv -> new ChatResult(AiMessage.from("summarized"), 1, 0, 1, 1, 1));
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, mock(CopilotTools.class), mock(ExerciseService.class),
+            new ProblemCatalog(testProps(), MAPPER), mock(ModelConfigService.class), gateway,
+            skills, mock(RedisStateService.class), mock(SseHub.class),
+            new ControlBus(mock(RedisStateService.class), MAPPER), virtualExec, testProps(), clock);
+
+        agent.compactInline(userId, exId, testTarget(ModelProtocol.OPENAI_CHAT), conv, history);
+
+        ConversationView compacted = store.requireConversation(exId, convId);
+        assertThat(compacted.summaryText()).isEqualTo("summarized");
+        // keepTail lands inside the c3/c4 tool batch, so the summary must stop before a3.
+        assertThat(compacted.summaryThroughSeq()).isEqualTo(5);
+
+        List<ChatMessage> wire = agent.buildWireMessages(userId, ex, compacted, history, testTarget(ModelProtocol.OPENAI_CHAT));
+        List<String> callIds = wire.stream()
+            .filter(AiMessage.class::isInstance)
+            .map(AiMessage.class::cast)
+            .flatMap(m -> m.toolExecutionRequests().stream())
+            .map(ToolExecutionRequest::id)
+            .toList();
+        List<String> resultIds = wire.stream()
+            .filter(ToolExecutionResultMessage.class::isInstance)
+            .map(ToolExecutionResultMessage.class::cast)
+            .map(ToolExecutionResultMessage::id)
+            .toList();
+        assertThat(callIds).containsExactly("c3", "c4");
+        assertThat(resultIds).containsExactly("c3", "c4");
+    }
+
+    @Test
+    void compactionSkipsWhenThroughSeqWouldNotAdvance() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        ConversationView conv = store.createConversation(exId, "Default");
+        UUID convId = conv.id();
+
+        store.appendMessage(convId, "USER", "u1", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a1", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u2", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a2", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u3", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a3", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u4", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a4", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u5", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a5", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        store.appendMessage(convId, "USER", "u6", null, null, null, null, null, null);
+        store.appendMessage(convId, "ASSISTANT", "a6", null, null, null, null,
+            ModelProtocol.OPENAI_CHAT.name(), null);
+        List<MessageView> history = store.listMessages(convId);
+        // Tail already summarized through this point (cutoff would be seq 6 again).
+        store.updateSummary(convId, "existing summary", 6);
+        ConversationView compactedConv = store.requireConversation(exId, convId);
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        ModelGateway gateway = mock(ModelGateway.class);
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, mock(CopilotTools.class), mock(ExerciseService.class),
+            new ProblemCatalog(testProps(), MAPPER), mock(ModelConfigService.class), gateway,
+            skills, mock(RedisStateService.class), mock(SseHub.class),
+            new ControlBus(mock(RedisStateService.class), MAPPER), virtualExec, testProps(), clock);
+
+        agent.compactInline(userId, exId, testTarget(ModelProtocol.OPENAI_CHAT), compactedConv, history);
+
+        verify(gateway, never()).streamChat(any(), any(), anyString(), any(), anyList(), any(), any(), any());
+        assertThat(store.requireConversation(exId, convId).summaryText()).isEqualTo("existing summary");
+        assertThat(store.requireConversation(exId, convId).summaryThroughSeq()).isEqualTo(6);
+    }
+
+    @Test
+    void signedThinkingIsPersistedAndReplayedForAnthropicContinuation() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "AUTO", clock.instant(), clock.instant());
+        ConversationView conv = store.createConversation(exId, "Default");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(ex);
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        when(exercises.readFile(userId, exId, "A.java"))
+            .thenReturn(new FileContentView("A.java", "int a = 1;", "hash-1", 1));
+
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(testTarget(ModelProtocol.ANTHROPIC)));
+
+        AtomicInteger turn = new AtomicInteger();
+        List<ChatMessage> secondTurnWire = new ArrayList<>();
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), anyList(), any(), any()))
+            .thenAnswer(inv -> {
+                if (turn.incrementAndGet() == 1) {
+                    return new ChatResult(
+                        AiMessage.builder()
+                            .text("")
+                            .thinking("reasoning step")
+                            .attributes(Map.of("thinking_signature", "sig-abc"))
+                            .toolExecutionRequests(List.of(ToolExecutionRequest.builder()
+                                .id("call-read").name("read_file").arguments("{\"path\":\"A.java\"}").build()))
+                            .build(),
+                        10, 0, 5, 1, 2);
+                }
+                secondTurnWire.addAll(inv.getArgument(4));
+                return new ChatResult(AiMessage.from("done"), 10, 0, 5, 1, 2);
+            });
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+        ControlBus controlBus = new ControlBus(redis, MAPPER);
+        ProblemCatalog problems = new ProblemCatalog(testProps(), MAPPER);
+        CopilotTools tools = new CopilotTools(exercises, skills, HttpClient.newHttpClient(), MAPPER, testProps());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, tools, exercises, problems, modelConfigs, gateway, skills, redis, sseHub, controlBus, virtualExec, testProps(), clock);
+        agent.init();
+        loopsToClose.add(agent);
+
+        TaskView started = agent.send(session, exId, conv.id(), "ctrl-1", "read A");
+        TaskView finalTask = awaitTerminalTask(store, started.id());
+        assertThat(finalTask.state()).isEqualTo("COMPLETED");
+
+        MessageView stored = store.listMessages(conv.id()).stream()
+            .filter(m -> "ASSISTANT".equals(m.role()))
+            .findFirst().orElseThrow();
+        assertThat(stored.thinking()).isEqualTo("reasoning step");
+        assertThat(stored.thinkingSignature()).isEqualTo("sig-abc");
+
+        AiMessage replayed = secondTurnWire.stream()
+            .filter(m -> m instanceof AiMessage)
+            .map(m -> (AiMessage) m)
+            .filter(m -> m.thinking() != null)
+            .findFirst().orElseThrow();
+        assertThat(replayed.thinking()).isEqualTo("reasoning step");
+        assertThat(replayed.attribute("thinking_signature", String.class)).isEqualTo("sig-abc");
+    }
+
+    @Test
+    void buildWireMessagesStripsUnsignedAndCrossProviderThinkingButKeepsSignedSameProvider() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UUID convId = UUID.randomUUID();
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "AUTO", clock.instant(), clock.instant());
+        ConversationView conv = new ConversationView(
+            convId, exId, "Default", null, 0, clock.instant(), clock.instant());
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, mock(CopilotTools.class), mock(ExerciseService.class),
+            new ProblemCatalog(testProps(), MAPPER), mock(ModelConfigService.class), mock(ModelGateway.class),
+            skills, mock(RedisStateService.class), mock(SseHub.class),
+            new ControlBus(mock(RedisStateService.class), MAPPER), virtualExec, testProps(), clock);
+
+        List<MessageView> history = List.of(
+            new MessageView(UUID.randomUUID(), convId, 1, "USER", "inspect", null,
+                List.of(), null, null, null, null, clock.instant()),
+            new MessageView(UUID.randomUUID(), convId, 2, "ASSISTANT", "unsigned-call", "unsigned thinking",
+                List.of(new ToolCallRecord("c1", "read_file", "{\"path\":\"A.java\"}")),
+                null, null, ModelProtocol.ANTHROPIC.name(), null, clock.instant()),
+            new MessageView(UUID.randomUUID(), convId, 3, "TOOL", "{\"ok\":true}", null,
+                List.of(), "c1", "read_file", null, null, clock.instant()),
+            new MessageView(UUID.randomUUID(), convId, 4, "ASSISTANT", "cross-provider", "cross thinking",
+                List.of(), null, null, ModelProtocol.OPENAI_CHAT.name(), null, clock.instant(), "sig-cross"),
+            new MessageView(UUID.randomUUID(), convId, 5, "ASSISTANT", "signed", "signed thinking",
+                List.of(), null, null, ModelProtocol.ANTHROPIC.name(), null, clock.instant(), "sig-signed")
+        );
+
+        List<ChatMessage> wire = agent.buildWireMessages(
+            userId, ex, conv, history, testTarget(ModelProtocol.ANTHROPIC));
+
+        List<AiMessage> aiMessages = wire.stream()
+            .filter(AiMessage.class::isInstance)
+            .map(AiMessage.class::cast)
+            .toList();
+        assertThat(aiMessages).hasSize(3);
+        assertThat(aiMessages.get(0).text()).isEqualTo("unsigned-call");
+        assertThat(aiMessages.get(0).thinking()).isNull();
+        assertThat(aiMessages.get(0).toolExecutionRequests()).hasSize(1);
+        assertThat(aiMessages.get(1).text()).isEqualTo("cross-provider");
+        assertThat(aiMessages.get(1).thinking()).isNull();
+        assertThat(aiMessages.get(2).text()).isEqualTo("signed");
+        assertThat(aiMessages.get(2).thinking()).isEqualTo("signed thinking");
+        assertThat(aiMessages.get(2).attribute("thinking_signature", String.class)).isEqualTo("sig-signed");
+    }
+
+    @Test
+    void rejectionReasonIsFullyFedBackToTheModelAndPersistedToolResult() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "ASK", clock.instant(), clock.instant());
+        ConversationView conv = store.createConversation(exId, "Default");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(ex);
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        when(exercises.readFile(userId, exId, "A.java"))
+            .thenReturn(new FileContentView("A.java", "int a = 1;", "hash-1", 1));
+
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(testTarget(ModelProtocol.OPENAI_CHAT)));
+
+        AtomicInteger turn = new AtomicInteger();
+        List<ChatMessage> secondTurnWire = new ArrayList<>();
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), anyList(), any(), any()))
+            .thenAnswer(inv -> {
+                if (turn.incrementAndGet() == 1) {
+                    return new ChatResult(
+                        AiMessage.from(
+                            ToolExecutionRequest.builder().id("call-read").name("read_file").arguments("{\"path\":\"A.java\"}").build(),
+                            ToolExecutionRequest.builder().id("call-edit").name("edit_file")
+                                .arguments("{\"path\":\"A.java\",\"old_text\":\"int a = 1;\",\"new_text\":\"int a = 2;\"}").build()),
+                        10, 0, 5, 1, 2);
+                }
+                secondTurnWire.addAll(inv.getArgument(4));
+                return new ChatResult(AiMessage.from("Understood, no edit applied"), 10, 0, 5, 1, 2);
+            });
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+        CountDownLatch approvalReady = new CountDownLatch(1);
+        AtomicReference<Map<String, Object>> approvalPayload = new AtomicReference<>();
+        doAnswer(inv -> {
+            if ("copilot_approval_required".equals(inv.getArgument(1))) {
+                approvalPayload.set(inv.getArgument(2));
+                approvalReady.countDown();
+            }
+            return null;
+        }).when(sseHub).broadcast(any(), anyString(), any());
+        ControlBus controlBus = new ControlBus(redis, MAPPER);
+        ProblemCatalog problems = new ProblemCatalog(testProps(), MAPPER);
+        CopilotTools tools = new CopilotTools(exercises, skills, HttpClient.newHttpClient(), MAPPER, testProps());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, tools, exercises, problems, modelConfigs, gateway, skills, redis, sseHub, controlBus, virtualExec, testProps(), clock);
+        agent.init();
+        loopsToClose.add(agent);
+
+        TaskView started = agent.send(session, exId, conv.id(), "ctrl-1", "change A");
+        assertThat(approvalReady.await(3, TimeUnit.SECONDS)).isTrue();
+        String approvalId = (String) approvalPayload.get().get("approvalId");
+        String reason = "legacy file must stay untouched";
+        controlBus.deliverLocal(exId, MAPPER.writeValueAsString(Map.of(
+            "action", "REJECT", "approvalId", approvalId, "reason", reason)));
+
+        TaskView finalTask = awaitTerminalTask(store, started.id());
+        assertThat(finalTask.state()).isEqualTo("COMPLETED");
+
+        List<MessageView> msgs = store.listMessages(conv.id());
+        MessageView editResult = msgs.stream()
+            .filter(m -> "TOOL".equals(m.role()) && "call-edit".equals(m.toolCallId()))
+            .findFirst().orElseThrow();
+        assertThat(editResult.content()).contains("REJECTED").contains(reason);
+
+        List<ToolExecutionResultMessage> wireResults = secondTurnWire.stream()
+            .filter(m -> m instanceof ToolExecutionResultMessage)
+            .map(m -> (ToolExecutionResultMessage) m)
+            .toList();
+        assertThat(wireResults).anyMatch(r -> r.text().contains(reason));
+    }
+
+    @Test
+    void steerWakesPendingApprovalAndClosesTheToolAsSteered() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "ASK", clock.instant(), clock.instant());
+        ConversationView conv = store.createConversation(exId, "Default");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(ex);
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        when(exercises.readFile(userId, exId, "A.java"))
+            .thenReturn(new FileContentView("A.java", "int a = 1;", "hash-1", 1));
+
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(testTarget(ModelProtocol.OPENAI_CHAT)));
+
+        AtomicInteger turn = new AtomicInteger();
+        List<ChatMessage> secondTurnWire = new ArrayList<>();
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), anyList(), any(), any()))
+            .thenAnswer(inv -> {
+                if (turn.incrementAndGet() == 1) {
+                    return new ChatResult(
+                        AiMessage.from(
+                            ToolExecutionRequest.builder().id("call-read").name("read_file").arguments("{\"path\":\"A.java\"}").build(),
+                            ToolExecutionRequest.builder().id("call-edit").name("edit_file")
+                                .arguments("{\"path\":\"A.java\",\"old_text\":\"int a = 1;\",\"new_text\":\"int a = 2;\"}").build()),
+                        10, 0, 5, 1, 2);
+                }
+                secondTurnWire.addAll(inv.getArgument(4));
+                return new ChatResult(AiMessage.from("Steered to helper approach"), 10, 0, 5, 1, 2);
+            });
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+        CountDownLatch approvalReady = new CountDownLatch(1);
+        doAnswer(inv -> {
+            if ("copilot_approval_required".equals(inv.getArgument(1))) {
+                approvalReady.countDown();
+            }
+            return null;
+        }).when(sseHub).broadcast(any(), anyString(), any());
+        ControlBus controlBus = new ControlBus(redis, MAPPER);
+        ProblemCatalog problems = new ProblemCatalog(testProps(), MAPPER);
+        CopilotTools tools = new CopilotTools(exercises, skills, HttpClient.newHttpClient(), MAPPER, testProps());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, tools, exercises, problems, modelConfigs, gateway, skills, redis, sseHub, controlBus, virtualExec, testProps(), clock);
+        agent.init();
+        loopsToClose.add(agent);
+
+        TaskView started = agent.send(session, exId, conv.id(), "ctrl-1", "change A");
+        assertThat(approvalReady.await(3, TimeUnit.SECONDS)).isTrue();
+        controlBus.deliverLocal(exId, MAPPER.writeValueAsString(Map.of(
+            "action", "STEER", "conversationId", conv.id().toString(), "prompt", "use a helper method")));
+
+        TaskView finalTask = awaitTerminalTask(store, started.id());
+        assertThat(finalTask.state()).isEqualTo("COMPLETED");
+
+        List<MessageView> msgs = store.listMessages(conv.id());
+        MessageView editResult = msgs.stream()
+            .filter(m -> "TOOL".equals(m.role()) && "call-edit".equals(m.toolCallId()))
+            .findFirst().orElseThrow();
+        assertThat(editResult.content()).contains("STEERED");
+        assertThat(msgs).extracting(MessageView::role)
+            .containsExactly("USER", "ASSISTANT", "TOOL", "TOOL", "USER", "ASSISTANT");
+        assertThat(msgs.get(4).content()).isEqualTo("use a helper method");
+        assertThat(secondTurnWire.getLast()).isInstanceOf(UserMessage.class);
+        assertThat(((UserMessage) secondTurnWire.getLast()).singleText()).isEqualTo("use a helper method");
+    }
+
+    @Test
+    void stopDuringApprovalWaitClosesTheToolAsCancelledNotRejected() throws Exception {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "ASK", clock.instant(), clock.instant());
+        ConversationView conv = store.createConversation(exId, "Default");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(ex);
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        when(exercises.readFile(userId, exId, "A.java"))
+            .thenReturn(new FileContentView("A.java", "int a = 1;", "hash-1", 1));
+
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(testTarget(ModelProtocol.OPENAI_CHAT)));
+
+        AtomicInteger turns = new AtomicInteger();
+        ModelGateway gateway = mock(ModelGateway.class);
+        when(gateway.streamChat(any(), any(), anyString(), any(), anyList(), anyList(), any(), any()))
+            .thenAnswer(inv -> {
+                turns.incrementAndGet();
+                return new ChatResult(
+                    AiMessage.from(
+                        ToolExecutionRequest.builder().id("call-read").name("read_file").arguments("{\"path\":\"A.java\"}").build(),
+                        ToolExecutionRequest.builder().id("call-edit").name("edit_file")
+                            .arguments("{\"path\":\"A.java\",\"old_text\":\"int a = 1;\",\"new_text\":\"int a = 2;\"}").build()),
+                    10, 0, 5, 1, 2);
+            });
+
+        SkillService skills = mock(SkillService.class);
+        when(skills.listEnabledMeta(userId)).thenReturn(List.of());
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+        CountDownLatch approvalReady = new CountDownLatch(1);
+        doAnswer(inv -> {
+            if ("copilot_approval_required".equals(inv.getArgument(1))) {
+                approvalReady.countDown();
+            }
+            return null;
+        }).when(sseHub).broadcast(any(), anyString(), any());
+        ControlBus controlBus = new ControlBus(redis, MAPPER);
+        ProblemCatalog problems = new ProblemCatalog(testProps(), MAPPER);
+        CopilotTools tools = new CopilotTools(exercises, skills, HttpClient.newHttpClient(), MAPPER, testProps());
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, tools, exercises, problems, modelConfigs, gateway, skills, redis, sseHub, controlBus, virtualExec, testProps(), clock);
+        agent.init();
+        loopsToClose.add(agent);
+
+        TaskView started = agent.send(session, exId, conv.id(), "ctrl-1", "change A");
+        assertThat(approvalReady.await(3, TimeUnit.SECONDS)).isTrue();
+        controlBus.deliverLocal(exId, MAPPER.writeValueAsString(Map.of(
+            "action", "STOP", "conversationId", conv.id().toString())));
+
+        TaskView finalTask = awaitTerminalTask(store, started.id());
+        assertThat(finalTask.state()).isEqualTo("CANCELLED");
+        assertThat(turns.get()).isEqualTo(1);
+
+        List<MessageView> msgs = store.listMessages(conv.id());
+        assertThat(msgs).extracting(MessageView::role).containsExactly("USER", "ASSISTANT", "TOOL", "TOOL");
+        MessageView editResult = msgs.stream()
+            .filter(m -> "TOOL".equals(m.role()) && "call-edit".equals(m.toolCallId()))
+            .findFirst().orElseThrow();
+        assertThat(editResult.content()).contains("CANCELLED").doesNotContain("REJECTED");
+    }
+
+    @Test
+    void decideApprovalRejectsBlankIdAndForwardsRejectionReason() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T00:00:00Z"));
+        InMemoryCopilotStore store = new InMemoryCopilotStore(clock);
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        UserSession session = new UserSession(userId, "alice", "USER", "tokhash");
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        when(exercises.requireOwned(userId, exId)).thenReturn(new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, clock.instant(), null, null, "ASK", clock.instant(), clock.instant()));
+        when(exercises.verifyControl(userId, exId, "ctrl-1")).thenReturn(1L);
+        RedisStateService redis = mock(RedisStateService.class);
+        ExecutorService virtualExec = Executors.newVirtualThreadPerTaskExecutor();
+        executorsToClose.add(virtualExec);
+
+        CopilotAgentLoop agent = new CopilotAgentLoop(
+            store, mock(CopilotTools.class), exercises, new ProblemCatalog(testProps(), MAPPER),
+            mock(ModelConfigService.class), mock(ModelGateway.class), mock(SkillService.class), redis,
+            mock(SseHub.class), new ControlBus(redis, MAPPER), virtualExec, testProps(), clock);
+
+        assertThatThrownBy(() -> agent.decideApproval(
+            session, exId, "ctrl-1", new ApprovalDecisionRequest("   ", true, null)))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+        verify(redis, never()).publishCommand(any(), anyString());
+
+        agent.decideApproval(session, exId, "ctrl-1",
+            new ApprovalDecisionRequest("ap-1", false, "keep the legacy structure"));
+        ArgumentCaptor<String> published = ArgumentCaptor.forClass(String.class);
+        verify(redis).publishCommand(eq(exId), published.capture());
+        assertThat(published.getValue())
+            .contains("\"approvalId\":\"ap-1\"")
+            .contains("keep the legacy structure");
     }
 
     @Test

@@ -96,7 +96,7 @@ public class CopilotStore {
 
     public List<MessageView> listMessages(UUID convId) {
         return jdbc.sql("""
-            SELECT id, conversation_id, seq, role, content, thinking, tool_calls_json,
+            SELECT id, conversation_id, seq, role, content, thinking, thinking_signature, tool_calls_json,
                    tool_call_id, tool_name, provider_protocol, subagent_task_id, created_at
             FROM copilot_messages WHERE conversation_id = ? ORDER BY seq ASC
             """)
@@ -120,7 +120,7 @@ public class CopilotStore {
         lockConversation(convId);
         int seq = nextSeqUnlocked(convId);
         MessageView msg = appendMessageInTx(
-            convId, seq, role, content, thinking, toolCalls, toolCallId, toolName, providerProtocol, subagentTaskId);
+            convId, seq, role, content, thinking, null, toolCalls, toolCallId, toolName, providerProtocol, subagentTaskId);
         touchConversation(convId);
         return msg;
     }
@@ -152,7 +152,7 @@ public class CopilotStore {
         List<MessageView> closed = closeOpenToolCallsInTx(convId, "INTERRUPTED");
         int seq = nextSeqUnlocked(convId);
         MessageView userMsg = appendMessageInTx(
-            convId, seq, "USER", prompt, null, null, null, null, null, null);
+            convId, seq, "USER", prompt, null, null, null, null, null, null, null);
         touchConversation(convId);
         TaskView task = createTaskInTx(exerciseId, convId, null, "MAIN", prompt);
         return new StartedMainTask(task, userMsg, closed);
@@ -169,6 +169,7 @@ public class CopilotStore {
         UUID taskId,
         String assistantContent,
         String assistantThinking,
+        String assistantThinkingSignature,
         List<ToolCallRecord> toolCalls,
         String providerProtocol,
         List<ToolResultDraft> executedToolResults,
@@ -181,14 +182,14 @@ public class CopilotStore {
         int seq = nextSeqUnlocked(convId);
         List<MessageView> persisted = new ArrayList<>();
         persisted.add(appendMessageInTx(
-            convId, seq++, "ASSISTANT", assistantContent, assistantThinking,
+            convId, seq++, "ASSISTANT", assistantContent, assistantThinking, assistantThinkingSignature,
             toolCalls, null, null, providerProtocol, null));
 
         Set<String> closedIds = new HashSet<>();
         if (executedToolResults != null) {
             for (ToolResultDraft tr : executedToolResults) {
                 persisted.add(appendMessageInTx(
-                    convId, seq++, "TOOL", tr.content(), null, null,
+                    convId, seq++, "TOOL", tr.content(), null, null, null,
                     tr.toolCallId(), tr.toolName(), null, tr.subagentTaskId()));
                 if (tr.toolCallId() != null) {
                     closedIds.add(tr.toolCallId());
@@ -200,13 +201,13 @@ public class CopilotStore {
             for (ToolCallRecord tc : toolCalls) {
                 if (!closedIds.contains(tc.id())) {
                     persisted.add(appendMessageInTx(
-                        convId, seq++, "TOOL", body, null, null, tc.id(), tc.name(), null, null));
+                        convId, seq++, "TOOL", body, null, null, null, tc.id(), tc.name(), null, null));
                 }
             }
         }
         if (steerPrompt != null && !steerPrompt.isBlank()) {
             persisted.add(appendMessageInTx(
-                convId, seq++, "USER", steerPrompt, null, null, null, null, null, null));
+                convId, seq++, "USER", steerPrompt, null, null, null, null, null, null, null));
         }
         touchConversation(convId);
 
@@ -307,6 +308,7 @@ public class CopilotStore {
         String role,
         String content,
         String thinking,
+        String thinkingSignature,
         List<ToolCallRecord> toolCalls,
         String toolCallId,
         String toolName,
@@ -317,11 +319,11 @@ public class CopilotStore {
         String tcJson = (toolCalls == null || toolCalls.isEmpty()) ? null : AppConfig.toJson(mapper, toolCalls);
         jdbc.sql("""
             INSERT INTO copilot_messages
-              (id, conversation_id, seq, role, content, thinking, tool_calls_json,
+              (id, conversation_id, seq, role, content, thinking, thinking_signature, tool_calls_json,
                tool_call_id, tool_name, provider_protocol, subagent_task_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
             """)
-            .params(id, convId, seq, role, content == null ? "" : content, thinking,
+            .params(id, convId, seq, role, content == null ? "" : content, thinking, thinkingSignature,
                 tcJson, toolCallId, toolName, providerProtocol, subagentTaskId)
             .update();
         return findMessage(id);
@@ -358,7 +360,7 @@ public class CopilotStore {
         for (ToolCallRecord tc : msgs.get(lastAssistantIdx).toolCalls()) {
             if (!closedIds.contains(tc.id())) {
                 String body = closureBody(reason);
-                added.add(appendMessageInTx(convId, seq++, "TOOL", body, null, null, tc.id(), tc.name(), null, null));
+                added.add(appendMessageInTx(convId, seq++, "TOOL", body, null, null, null, tc.id(), tc.name(), null, null));
             }
         }
         return added;
@@ -378,7 +380,7 @@ public class CopilotStore {
 
     private MessageView findMessage(UUID id) {
         return jdbc.sql("""
-            SELECT id, conversation_id, seq, role, content, thinking, tool_calls_json,
+            SELECT id, conversation_id, seq, role, content, thinking, thinking_signature, tool_calls_json,
                    tool_call_id, tool_name, provider_protocol, subagent_task_id, created_at
             FROM copilot_messages WHERE id = ?
             """)
@@ -582,7 +584,8 @@ public class CopilotStore {
             rs.getString("tool_name"),
             rs.getString("provider_protocol"),
             toUuid(rs.getString("subagent_task_id")),
-            toInstant(rs.getTimestamp("created_at"))
+            toInstant(rs.getTimestamp("created_at")),
+            rs.getString("thinking_signature")
         );
     }
 

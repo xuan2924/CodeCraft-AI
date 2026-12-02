@@ -14,6 +14,7 @@ import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.copilot.CopilotTools;
+import ai.codecraft.copilot.CopilotTools.ApprovalResult;
 import ai.codecraft.copilot.CopilotTools.SubagentOutcome;
 import ai.codecraft.copilot.CopilotTools.ToolContext;
 import ai.codecraft.exercise.ExerciseDtos.ExerciseView;
@@ -109,8 +110,10 @@ class CopilotAndExerciseInvariantsTest {
             2700, Instant.now(), null, null, "ASK", Instant.now(), Instant.now());
 
         Map<String, String> hashes = new ConcurrentHashMap<>();
-        ToolContext mainCtx = new ToolContext(userId, ex, 1L, false, hashes, (name, args) -> false, p -> new SubagentOutcome(null, ""));
-        ToolContext subCtx = new ToolContext(userId, ex, 1L, true, hashes, (name, args) -> true, p -> new SubagentOutcome(null, ""));
+        ToolContext mainCtx = new ToolContext(userId, ex, 1L, false, hashes,
+            (name, args) -> ApprovalResult.rejected("test"), p -> new SubagentOutcome(null, ""));
+        ToolContext subCtx = new ToolContext(userId, ex, 1L, true, hashes,
+            (name, args) -> ApprovalResult.approved(), p -> new SubagentOutcome(null, ""));
 
         // 1. Read-Before-Edit blocks edit_file when path was never read
         String editArgs = "{\"path\":\"src/main/java/interview/CartTotal.java\",\"old_text\":\"a\",\"new_text\":\"b\"}";
@@ -141,13 +144,56 @@ class CopilotAndExerciseInvariantsTest {
             userId,
             new ExerciseView(exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
                 2700, Instant.now(), null, null, "AUTO", Instant.now(), Instant.now()),
-            2L, false, hashes, (name, args) -> true, p -> new SubagentOutcome(null, ""));
+            2L, false, hashes, (name, args) -> ApprovalResult.approved(), p -> new SubagentOutcome(null, ""));
         when(exSvc.applyChangesInternal(eq(userId), eq(exId), eq(2L), eq(1L), anyString(), any()))
             .thenReturn(new FileTreeView(2, List.of("src/main/java/interview/CartTotal.java"),
                 Map.of("src/main/java/interview/CartTotal.java", "hash-2"), List.of("src/main/java")));
         var r3 = tools.execute(autoCtx, "edit_file", editArgs);
         assertThat(r3.content()).contains("APPLIED");
         assertThat(hashes.get("src/main/java/interview/CartTotal.java")).isEqualTo("hash-2");
+    }
+
+    @Test
+    void fileChangedSinceReadIsNotRebaselinedAndRetriesStayRejectedUntilFreshRead() {
+        ExerciseService exSvc = mock(ExerciseService.class);
+        SkillService skillSvc = mock(SkillService.class);
+        CopilotTools tools = new CopilotTools(exSvc, skillSvc, HttpClient.newHttpClient(), MAPPER, props("default@127.0.0.1:9090"));
+
+        UUID userId = UUID.randomUUID();
+        UUID exId = UUID.randomUUID();
+        ExerciseView ex = new ExerciseView(
+            exId, userId, "cart-total", "Cart", "default", "ACTIVE", "BASE", 1,
+            2700, Instant.now(), null, null, "AUTO", Instant.now(), Instant.now());
+        String path = "src/main/java/interview/CartTotal.java";
+        String editArgs = "{\"path\":\"" + path + "\",\"old_text\":\"int a = 2;\",\"new_text\":\"int a = 3;\"}";
+        Map<String, String> hashes = new ConcurrentHashMap<>();
+        ToolContext ctx = new ToolContext(userId, ex, 1L, false, hashes,
+            (name, args) -> ApprovalResult.approved(), p -> new SubagentOutcome(null, ""));
+
+        when(exSvc.readFile(userId, exId, path))
+            .thenReturn(new FileContentView(path, "int a = 1;", "hash-1", 1));
+        tools.execute(ctx, "read_file", "{\"path\":\"" + path + "\"}");
+        assertThat(hashes.get(path)).isEqualTo("hash-1");
+
+        // External change after read: stale baseline must NOT be silently overwritten
+        when(exSvc.readFile(userId, exId, path))
+            .thenReturn(new FileContentView(path, "int a = 2;", "hash-2", 2));
+        var first = tools.execute(ctx, "edit_file", editArgs);
+        assertThat(first.content()).contains("FILE_CHANGED_SINCE_READ");
+        var second = tools.execute(ctx, "edit_file", editArgs);
+        assertThat(second.content()).contains("FILE_CHANGED_SINCE_READ");
+        assertThat(hashes.get(path))
+            .as("observed hash must stay at the last explicit read_file baseline")
+            .isEqualTo("hash-1");
+        verify(exSvc, never()).applyChangesInternal(any(), any(), anyLong(), anyLong(), anyString(), any());
+
+        // Only an explicit fresh read_file re-arms edits
+        tools.execute(ctx, "read_file", "{\"path\":\"" + path + "\"}");
+        assertThat(hashes.get(path)).isEqualTo("hash-2");
+        when(exSvc.applyChangesInternal(eq(userId), eq(exId), eq(1L), eq(2L), anyString(), any()))
+            .thenReturn(new FileTreeView(3, List.of(path), Map.of(path, "hash-3"), List.of("src/main/java")));
+        var applied = tools.execute(ctx, "edit_file", editArgs);
+        assertThat(applied.content()).contains("APPLIED");
     }
 
     @Test

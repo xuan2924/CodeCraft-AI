@@ -294,9 +294,9 @@ async function handleCopilotStop() {
   );
 }
 
-async function handleApproval(approvalId: string, approved: boolean) {
+async function handleApproval(approvalId: string, approved: boolean, reason = '') {
   await runWrite('提交审批失败', async () => {
-    await copilotApi.decideApproval(exerciseId.value, store.controlToken, approvalId, approved);
+    await copilotApi.decideApproval(exerciseId.value, store.controlToken, approvalId, approved, reason);
     store.pendingApproval = null;
   });
 }
@@ -755,7 +755,7 @@ async function handleRetryReport() {
                 @cancel-followup="handleCancelFollowup"
                 @stop="handleCopilotStop"
                 @approve="(id) => handleApproval(id, true)"
-                @reject="(id) => handleApproval(id, false)"
+                @reject="(id, reason) => handleApproval(id, false, reason)"
               />
             </div>
           </TabsContent>

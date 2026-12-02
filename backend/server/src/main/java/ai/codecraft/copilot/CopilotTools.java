@@ -66,13 +66,38 @@ public class CopilotTools {
         this.webTimeout = cop != null && cop.webTimeout() != null ? cop.webTimeout() : Duration.ofSeconds(20);
     }
 
+    public enum ApprovalStatus { APPROVED, REJECTED, CANCELLED, STEERED }
+
+    /** Outcome of an ASK-mode approval wait; carries the user's rejection reason back to the model. */
+    public record ApprovalResult(ApprovalStatus status, String reason) {
+        public static ApprovalResult approved() {
+            return new ApprovalResult(ApprovalStatus.APPROVED, null);
+        }
+
+        public static ApprovalResult rejected(String reason) {
+            return new ApprovalResult(ApprovalStatus.REJECTED, reason);
+        }
+
+        public static ApprovalResult cancelled() {
+            return new ApprovalResult(ApprovalStatus.CANCELLED, null);
+        }
+
+        public static ApprovalResult steered() {
+            return new ApprovalResult(ApprovalStatus.STEERED, null);
+        }
+
+        public boolean isApproved() {
+            return status == ApprovalStatus.APPROVED;
+        }
+    }
+
     public record ToolContext(
         UUID userId,
         ExerciseView exercise,
         long fenceEpoch,
         boolean readOnly,
         Map<String, String> observedHashes,
-        BiFunction<String, Map<String, Object>, Boolean> approvalGate,
+        BiFunction<String, Map<String, Object>, ApprovalResult> approvalGate,
         Function<String, SubagentOutcome> subagentRunner
     ) {}
 
@@ -260,7 +285,6 @@ public class CopilotTools {
         }
         FileContentView current = exercises.readFile(ctx.userId(), ctx.exercise().id(), path);
         if (!observed.equals(current.sha256())) {
-            ctx.observedHashes().put(path, current.sha256());
             return Map.of("error", "FILE_CHANGED_SINCE_READ: file changed externally, re-read before editing",
                 "currentRevision", current.revision());
         }
@@ -272,9 +296,10 @@ public class CopilotTools {
             return Map.of("error", "old_text matches multiple locations in " + path + "; provide more context");
         }
         if ("ASK".equalsIgnoreCase(ctx.exercise().approvalMode())) {
-            boolean ok = ctx.approvalGate().apply("edit_file", Map.of("path", path, "old_text", oldText, "new_text", newText));
-            if (!ok) {
-                return Map.of("status", "REJECTED", "message", "User rejected edit_file on " + path);
+            ApprovalResult approval = ctx.approvalGate().apply(
+                "edit_file", Map.of("path", path, "old_text", oldText, "new_text", newText));
+            if (!approval.isApproved()) {
+                return approvalBlocked("edit_file on " + path, approval);
             }
         }
         String updated = current.content().substring(0, first) + newText + current.content().substring(first + oldText.length());
@@ -305,9 +330,10 @@ public class CopilotTools {
             }
         }
         if ("ASK".equalsIgnoreCase(ctx.exercise().approvalMode())) {
-            boolean ok = ctx.approvalGate().apply("write_file", Map.of("path", path, "bytes", content.length()));
-            if (!ok) {
-                return Map.of("status", "REJECTED", "message", "User rejected write_file on " + path);
+            ApprovalResult approval = ctx.approvalGate().apply(
+                "write_file", Map.of("path", path, "bytes", content.length()));
+            if (!approval.isApproved()) {
+                return approvalBlocked("write_file on " + path, approval);
             }
         }
         FileTreeView tree = exercises.applyChangesInternal(
@@ -327,9 +353,10 @@ public class CopilotTools {
             return Map.of("error", "command is required");
         }
         if ("ASK".equalsIgnoreCase(ctx.exercise().approvalMode())) {
-            boolean ok = ctx.approvalGate().apply("bash", Map.of("command", command, "directory", dir));
-            if (!ok) {
-                return Map.of("status", "REJECTED", "message", "User rejected bash command");
+            ApprovalResult approval = ctx.approvalGate().apply(
+                "bash", Map.of("command", command, "directory", dir));
+            if (!approval.isApproved()) {
+                return approvalBlocked("bash command", approval);
             }
         }
         CommandRunView res = exercises.runCommandSync(ctx.userId(), ctx.exercise().id(), ctx.fenceEpoch(), command, dir);
@@ -365,6 +392,25 @@ public class CopilotTools {
         SubagentOutcome outcome = ctx.subagentRunner().apply(prompt);
         String json = AppConfig.toJson(mapper, Map.of("subagentTaskId", outcome.taskId(), "summary", outcome.summary()));
         return new ToolOutcome(json, outcome.taskId());
+    }
+
+    /** Converts a non-approved ASK gate outcome into a tool result that fully explains the interrupt. */
+    private static Map<String, Object> approvalBlocked(String action, ApprovalResult approval) {
+        return switch (approval.status()) {
+            case STEERED -> Map.of("status", "STEERED",
+                "message", "User steered the conversation; " + action + " was not applied. Follow the new steer instruction.");
+            case CANCELLED -> Map.of("status", "CANCELLED",
+                "message", "Tool call cancelled while awaiting approval: " + action);
+            case REJECTED -> {
+                String reason = approval.reason() == null ? "" : approval.reason().trim();
+                String message = "User rejected " + action;
+                if (!reason.isEmpty()) {
+                    message += ". User reason: " + reason;
+                }
+                yield Map.of("status", "REJECTED", "message", message);
+            }
+            case APPROVED -> throw new IllegalStateException("Approved result must not be blocked");
+        };
     }
 
     private ToolOutcome ok(Object payload) {

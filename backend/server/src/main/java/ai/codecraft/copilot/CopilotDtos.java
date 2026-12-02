@@ -45,8 +45,28 @@ public final class CopilotDtos {
         String toolName,
         String providerProtocol,
         UUID subagentTaskId,
-        Instant createdAt
-    ) {}
+        Instant createdAt,
+        String thinkingSignature
+    ) {
+        /** Convenience constructor for messages that carry no provider thinking signature. */
+        public MessageView(
+            UUID id,
+            UUID conversationId,
+            int seq,
+            String role,
+            String content,
+            String thinking,
+            List<ToolCallRecord> toolCalls,
+            String toolCallId,
+            String toolName,
+            String providerProtocol,
+            UUID subagentTaskId,
+            Instant createdAt
+        ) {
+            this(id, conversationId, seq, role, content, thinking, toolCalls,
+                toolCallId, toolName, providerProtocol, subagentTaskId, createdAt, null);
+        }
+    }
 
     public record FollowupView(UUID id, UUID conversationId, String prompt, String state, Instant createdAt) {}
 
