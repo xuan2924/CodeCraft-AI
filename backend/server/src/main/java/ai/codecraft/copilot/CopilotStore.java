@@ -525,9 +525,17 @@ public class CopilotStore {
     }
 
     public List<BtwMessageView> listBtw(UUID convId) {
+        // Take the newest 60 first, then present them chronologically; a plain ASC LIMIT drops new messages.
         return jdbc.sql("""
             SELECT id, conversation_id, role, content, thinking, created_at
-            FROM copilot_btw_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 60
+            FROM (
+                SELECT id, conversation_id, role, content, thinking, created_at
+                FROM copilot_btw_messages
+                WHERE conversation_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 60
+            ) recent
+            ORDER BY created_at ASC, id ASC
             """)
             .param(convId).query(this::mapBtw).list();
     }

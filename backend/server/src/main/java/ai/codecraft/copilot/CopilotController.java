@@ -132,9 +132,10 @@ public class CopilotController {
         @PathVariable UUID exerciseId,
         @PathVariable UUID convId,
         @RequestHeader(value = ExerciseController.CONTROL_HEADER, required = false) String controlToken,
-        @RequestBody SendPromptRequest body,
+        @RequestBody(required = false) SendPromptRequest body,
         HttpServletRequest req
     ) {
-        return ApiResponse.ok(agent.askBtw(AuthInterceptor.current(req), exerciseId, convId, controlToken, body.prompt()));
+        return ApiResponse.ok(agent.askBtw(
+            AuthInterceptor.current(req), exerciseId, convId, controlToken, body == null ? null : body.prompt()));
     }
 }

@@ -304,8 +304,28 @@ async function handleApproval(approvalId: string, approved: boolean, reason = ''
 async function handleAskBtw(prompt: string) {
   if (!store.activeConversationId) return;
   const convId = store.activeConversationId;
-  await runWrite('BTW 提问失败', () =>
+  store.btwError = '';
+  const asked = await runWrite('BTW 提问失败', () =>
     copilotApi.askBtw(exerciseId.value, convId, store.controlToken, prompt),
+  );
+  if (asked) store.btwRequestId = asked.id;
+}
+
+/** Explicit bring-back: BTW stays isolated until the user chooses to steer or start a main turn with it. */
+async function handleBringBack(content: string) {
+  if (!store.activeConversationId) return;
+  const convId = store.activeConversationId;
+  const marked = `[BTW 结论带回]\n${content}`;
+  if (isCopilotRunning.value) {
+    await runWrite('带回主线失败', () =>
+      copilotApi.steer(exerciseId.value, convId, store.controlToken, marked),
+    );
+    return;
+  }
+  const saved = await store.ensureSaved();
+  if (!saved) return;
+  await runWrite('带回主线失败', () =>
+    copilotApi.send(exerciseId.value, convId, store.controlToken, marked),
   );
 }
 
@@ -762,16 +782,27 @@ async function handleRetryReport() {
 
           <TabsContent
             value="btw"
-            class="min-h-0 flex-1 overflow-hidden"
+            class="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <ChatThread
-              :items="btwChatItems"
-              :streaming-text="store.btwStreamText"
-              :streaming-thinking="store.btwStreamThinking"
-              :disabled="store.controlStatus !== 'ACQUIRED'"
-              placeholder="并行旁路提问（只读，不打断也不污染主会话上下文）..."
-              @send="handleAskBtw"
-            />
+            <div
+              v-if="store.btwError"
+              role="alert"
+              class="m-2 shrink-0 rounded border border-rose-500/40 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-200"
+            >
+              BTW 旁路失败：{{ store.btwError }}
+            </div>
+            <div class="min-h-0 flex-1 overflow-hidden">
+              <ChatThread
+                :items="btwChatItems"
+                :streaming-text="store.btwStreamText"
+                :streaming-thinking="store.btwStreamThinking"
+                :disabled="store.controlStatus !== 'ACQUIRED'"
+                allow-bring-back
+                placeholder="并行旁路提问（只读，不打断也不污染主会话上下文）..."
+                @send="handleAskBtw"
+                @bring-back="handleBringBack"
+              />
+            </div>
           </TabsContent>
 
           <TabsContent

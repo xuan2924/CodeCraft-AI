@@ -12,12 +12,14 @@ import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** Progressive Skills store: metadata injected into Copilot system prompt; full content loaded via read_skill. */
 @Service
 public class SkillService {
     private static final int MAX_SKILLS_PER_USER = 50;
-    private static final int MAX_CONTENT_CHARS = 32_000;
+    /** Shared with CopilotTools.read_skill so stored content is never silently truncated on read. */
+    public static final int MAX_CONTENT_CHARS = 24_000;
 
     private final JdbcClient jdbc;
 
@@ -34,7 +36,7 @@ public class SkillService {
     public List<SkillView> list(UserSession user) {
         return jdbc.sql("""
             SELECT id, name, description, content, enabled, updated_at
-            FROM user_skills WHERE user_id = ? ORDER BY name ASC
+            FROM user_skills WHERE user_id = ? ORDER BY lower(name) ASC, id ASC
             """)
             .param(user.userId())
             .query(this::mapView)
@@ -44,7 +46,7 @@ public class SkillService {
     public List<SkillMeta> listEnabledMeta(UUID userId) {
         return jdbc.sql("""
             SELECT name, description FROM user_skills
-            WHERE user_id = ? AND enabled = true ORDER BY name ASC
+            WHERE user_id = ? AND enabled = true ORDER BY lower(name) ASC, id ASC
             """)
             .param(userId)
             .query((rs, i) -> new SkillMeta(rs.getString("name"), rs.getString("description")))
@@ -64,6 +66,7 @@ public class SkillService {
             .optional();
     }
 
+    @Transactional
     public SkillView create(UserSession user, SkillRequest req) {
         validate(req);
         Integer count = jdbc.sql("SELECT count(*) FROM user_skills WHERE user_id = ?")
@@ -86,6 +89,7 @@ public class SkillService {
         return findOwned(user.userId(), id);
     }
 
+    @Transactional
     public SkillView update(UserSession user, UUID id, SkillRequest req) {
         validate(req);
         boolean enabled = req.enabled() == null || req.enabled();
@@ -106,6 +110,7 @@ public class SkillService {
         return findOwned(user.userId(), id);
     }
 
+    @Transactional
     public void delete(UserSession user, UUID id) {
         int rows = jdbc.sql("DELETE FROM user_skills WHERE id = ? AND user_id = ?")
             .params(id, user.userId())
@@ -131,12 +136,22 @@ public class SkillService {
             || req.content() == null || req.content().isBlank()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "name, description, and content are required");
         }
-        if (req.name().trim().length() > 64 || req.description().trim().length() > 240) {
+        String name = req.name().trim();
+        String description = req.description().trim();
+        if (name.length() > 64 || description.length() > 240) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Skill name/description exceeds max length");
         }
-        if (req.content().length() > MAX_CONTENT_CHARS) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Skill content exceeds 32KB");
+        if (containsLineBreak(name) || containsLineBreak(description)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Skill name/description must not contain line breaks");
         }
+        if (req.content().length() > MAX_CONTENT_CHARS) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                "Skill content exceeds " + MAX_CONTENT_CHARS + " characters");
+        }
+    }
+
+    private static boolean containsLineBreak(String value) {
+        return value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0;
     }
 
     private SkillView mapView(ResultSet rs, int rowNum) throws SQLException {

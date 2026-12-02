@@ -22,6 +22,7 @@ const props = defineProps<{
   disabled?: boolean;
   placeholder?: string;
   allowSteer?: boolean;
+  allowBringBack?: boolean;
   followups?: CopilotFollowup[];
   pendingApproval?: PendingApproval | null;
 }>();
@@ -34,6 +35,7 @@ const emit = defineEmits<{
   stop: [];
   approve: [approvalId: string];
   reject: [approvalId: string, reason: string];
+  bringBack: [content: string];
 }>();
 
 const input = ref('');
@@ -139,6 +141,17 @@ function rejectPending() {
           v-else-if="item.content"
           :content="item.content"
         />
+
+        <button
+          v-if="allowBringBack && item.role === 'ASSISTANT' && item.content"
+          type="button"
+          :disabled="disabled"
+          :aria-label="`将 BTW 回复带回主线：${item.content.slice(0, 100)}`"
+          class="mt-2 rounded border border-emerald-500/40 bg-emerald-950/30 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/40 disabled:opacity-40"
+          @click="emit('bringBack', item.content)"
+        >
+          带回主线
+        </button>
 
         <div
           v-if="item.toolCalls && item.toolCalls.length > 0"

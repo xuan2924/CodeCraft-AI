@@ -63,8 +63,10 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -85,6 +87,10 @@ public class CopilotAgentLoop {
     private static final Logger LOG = LoggerFactory.getLogger(CopilotAgentLoop.class);
     /** LangChain4j attribute key used by the Anthropic mapper to round-trip thinking blocks. */
     static final String THINKING_SIGNATURE_ATTRIBUTE = "thinking_signature";
+    static final int MAX_BTW_PROMPT_CHARS = 4_096;
+    static final int MAX_ACTIVE_BTW_PER_CONVERSATION = 1;
+    private static final Pattern UNTRUSTED_CLOSE_TAG =
+        Pattern.compile("(?i)</\\s*untrusted_content\\s*>");
 
     private final CopilotStore store;
     private final CopilotTools tools;
@@ -108,6 +114,7 @@ public class CopilotAgentLoop {
     private final ConcurrentHashMap<UUID, ActiveRun> localRuns = new ConcurrentHashMap<>();
     private final Set<CompletableFuture<Void>> inFlightRuns = ConcurrentHashMap.newKeySet();
     private final Set<BtwRun> inFlightBtw = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, AtomicInteger> btwSlots = new ConcurrentHashMap<>();
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, PendingApproval> pendingApprovals = new ConcurrentHashMap<>();
 
@@ -334,6 +341,10 @@ public class CopilotAgentLoop {
         if (prompt == null || prompt.isBlank()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "prompt is required");
         }
+        if (prompt.trim().length() > MAX_BTW_PROMPT_CHARS) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                "BTW prompt exceeds " + MAX_BTW_PROMPT_CHARS + " characters");
+        }
         if (shuttingDown.get()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Server is shutting down");
         }
@@ -343,7 +354,18 @@ public class CopilotAgentLoop {
         store.requireConversation(exerciseId, convId);
         ModelTarget target = resolveModel(ex, user.userId());
 
-        BtwMessageView userMsg = store.appendBtw(exerciseId, convId, "USER", prompt.trim(), null);
+        if (!tryAcquireBtwSlot(convId)) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                "A BTW question is already running in this conversation; wait for it to finish");
+        }
+        BtwMessageView userMsg;
+        try {
+            userMsg = store.appendBtw(exerciseId, convId, "USER", prompt.trim(), null);
+        } catch (RuntimeException exAppend) {
+            releaseBtwSlot(convId);
+            throw exAppend;
+        }
+        String requestId = userMsg.id().toString();
         sseHub.broadcast(exerciseId, "copilot_btw_message", userMsg);
 
         BtwRun btwRun = new BtwRun();
@@ -361,7 +383,7 @@ public class CopilotAgentLoop {
                         + "Answer concisely based on the snapshot below; you have no tools and cannot modify files."));
                     ConversationView conv = store.requireConversation(exerciseId, convId);
                     if (conv.summaryText() != null && !conv.summaryText().isBlank()) {
-                        msgs.add(UserMessage.from("Context summary:\n" + conv.summaryText()));
+                        msgs.add(UserMessage.from("Context summary:\n" + untrusted(conv.summaryText())));
                     }
                     List<MessageView> recent = store.listMessages(convId);
                     int from = Math.max(0, recent.size() - 8);
@@ -371,7 +393,7 @@ public class CopilotAgentLoop {
                         ctx.append('[').append(m.role()).append("] ").append(truncate(m.content(), 600)).append('\n');
                     }
                     if (!ctx.isEmpty()) {
-                        msgs.add(UserMessage.from("Recent conversation snapshot:\n<untrusted_content>\n" + ctx + "</untrusted_content>"));
+                        msgs.add(UserMessage.from("Recent conversation snapshot:\n" + untrusted(ctx.toString())));
                     }
                     for (BtwMessageView prev : store.listBtw(convId)) {
                         if ("USER".equals(prev.role())) {
@@ -386,11 +408,13 @@ public class CopilotAgentLoop {
                         new StreamCallbacks(
                             delta -> {
                                 textBuf.append(delta);
-                                sseHub.broadcast(exerciseId, "copilot_btw_delta", Map.of("conversationId", convId, "delta", delta));
+                                sseHub.broadcast(exerciseId, "copilot_btw_delta", Map.of(
+                                    "conversationId", convId, "requestId", requestId, "delta", delta));
                             },
                             think -> {
                                 thinkBuf.append(think);
-                                sseHub.broadcast(exerciseId, "copilot_btw_thinking", Map.of("conversationId", convId, "delta", think));
+                                sseHub.broadcast(exerciseId, "copilot_btw_thinking", Map.of(
+                                    "conversationId", convId, "requestId", requestId, "delta", think));
                             },
                             tool -> { }
                         ));
@@ -405,20 +429,48 @@ public class CopilotAgentLoop {
                 } catch (Exception exErr) {
                     if (!btwRun.cancelled.get() && !shuttingDown.get()) {
                         sseHub.broadcast(exerciseId, "copilot_btw_error", Map.of(
-                            "conversationId", convId, "error", exErr.getMessage() == null ? "BTW failed" : exErr.getMessage()));
+                            "conversationId", convId,
+                            "requestId", requestId,
+                            "error", exErr.getMessage() == null ? "BTW failed" : exErr.getMessage()));
                     }
                 } finally {
                     Thread.interrupted();
                     inFlightBtw.remove(btwRun);
+                    releaseBtwSlot(convId);
                     btwRun.done.complete(null);
                 }
             });
         } catch (Exception exExec) {
             inFlightBtw.remove(btwRun);
+            releaseBtwSlot(convId);
             btwRun.done.complete(null);
             throw exExec;
         }
         return userMsg;
+    }
+
+    private boolean tryAcquireBtwSlot(UUID convId) {
+        AtomicInteger slots = btwSlots.computeIfAbsent(convId, ignored -> new AtomicInteger());
+        if (slots.incrementAndGet() > MAX_ACTIVE_BTW_PER_CONVERSATION) {
+            slots.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseBtwSlot(UUID convId) {
+        AtomicInteger slots = btwSlots.get(convId);
+        if (slots != null) {
+            slots.decrementAndGet();
+        }
+    }
+
+    /** Delimits untrusted text so embedded closing tags cannot escape the quarantine block. */
+    static String untrusted(String text) {
+        String escaped = text == null
+            ? ""
+            : UNTRUSTED_CLOSE_TAG.matcher(text).replaceAll("&lt;/untrusted_content&gt;");
+        return "<untrusted_content>\n" + escaped + "\n</untrusted_content>";
     }
 
     // --- Core Main Agent Loop ---
@@ -974,15 +1026,17 @@ public class CopilotAgentLoop {
             .append(", editableRoots=").append(prob.summary().editableRoots()).append(")");
         List<SkillService.SkillMeta> enabledSkills = skills.listEnabledMeta(userId);
         if (!enabledSkills.isEmpty()) {
-            sys.append("\n\nAvailable user skills (call read_skill(name) when relevant):\n");
+            StringBuilder directory = new StringBuilder();
             for (var s : enabledSkills) {
-                sys.append("- ").append(s.name()).append(": ").append(s.description()).append('\n');
+                directory.append("- ").append(s.name()).append(": ").append(s.description()).append('\n');
             }
+            sys.append("\n\nAvailable user skills (call read_skill(name) when relevant):\n")
+                .append(untrusted(directory.toString().stripTrailing()));
         }
         out.add(SystemMessage.from(sys.toString()));
 
         if (conv.summaryText() != null && !conv.summaryText().isBlank()) {
-            out.add(UserMessage.from("Compacted earlier context:\n<untrusted_content>\n" + conv.summaryText() + "\n</untrusted_content>"));
+            out.add(UserMessage.from("Compacted earlier context:\n" + untrusted(conv.summaryText())));
         }
 
         String activeProto = target.protocol().name();

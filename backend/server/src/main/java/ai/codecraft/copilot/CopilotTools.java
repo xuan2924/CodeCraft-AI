@@ -254,7 +254,7 @@ public class CopilotTools {
 
     private Map<String, Object> execReadSkill(ToolContext ctx, String name) {
         return skills.readEnabledContent(ctx.userId(), name)
-            .map(c -> Map.<String, Object>of("name", name, "content", truncate(c, MAX_TOOL_OUTPUT_CHARS)))
+            .map(c -> Map.<String, Object>of("name", name, "content", truncate(c, SkillService.MAX_CONTENT_CHARS)))
             .orElseGet(() -> Map.of("error", "Enabled skill not found: " + name));
     }
 
