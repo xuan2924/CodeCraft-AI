@@ -11,10 +11,26 @@ if (existsSync(envPath)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const eq = trimmed.indexOf('=');
-    if (eq > 0 && !(trimmed.slice(0, eq) in env)) {
-      env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (!key || key in env) continue;
+    let val = trimmed.slice(eq + 1).trim();
+    if (val.length >= 2 && ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"')))) {
+      val = val.slice(1, -1);
     }
+    env[key] = val;
   }
+}
+
+if (!env.POSTGRES_PASSWORD) {
+  console.error('[dev] POSTGRES_PASSWORD is required. Copy .env.example to .env and set POSTGRES_PASSWORD (and BOOTSTRAP_ADMIN_PASSWORD for first-time admin bootstrap).');
+  process.exit(1);
+}
+if (!env.APP_ENCRYPTION_KEY && !env.SPRING_PROFILES_ACTIVE) {
+  env.SPRING_PROFILES_ACTIVE = 'dev';
+}
+if (!env.BOOTSTRAP_ADMIN_PASSWORD) {
+  console.warn('[dev] BOOTSTRAP_ADMIN_PASSWORD is unset; initial admin creation will be skipped if the database is empty.');
 }
 
 const isWin = process.platform === 'win32';
