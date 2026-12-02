@@ -47,7 +47,25 @@ public final class ModelDtos {
         Integer thinkingBudgetTokens,
         Double temperature,
         String roleBinding
-    ) {}
+    ) {
+        @Override
+        public String toString() {
+            return "ModelConfigRequest[name=" + name
+                + ", preset=" + preset
+                + ", protocol=" + protocol
+                + ", baseUrl=" + baseUrl
+                + ", modelId=" + modelId
+                + ", apiKey=" + (apiKey == null || apiKey.isBlank() ? "<empty>" : SecretCipher.mask(apiKey))
+                + ", contextWindow=" + contextWindow
+                + ", maxOutputTokens=" + maxOutputTokens
+                + ", thinkingMode=" + thinkingMode
+                + ", reasoningEffort=" + reasoningEffort
+                + ", thinkingBudgetTokens=" + thinkingBudgetTokens
+                + ", temperature=" + temperature
+                + ", roleBinding=" + roleBinding
+                + "]";
+        }
+    }
 
     public record ModelTarget(
         UUID configId,

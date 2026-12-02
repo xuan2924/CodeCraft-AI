@@ -87,7 +87,7 @@ public class SecretCipher {
     }
 
     public static String mask(String secret) {
-        if (secret == null || secret.length() <= 6) {
+        if (secret == null || secret.length() <= 8) {
             return "****";
         }
         return secret.substring(0, 3) + "****" + secret.substring(secret.length() - 4);
