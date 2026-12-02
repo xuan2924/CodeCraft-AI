@@ -39,8 +39,8 @@
 
 ### 验证（本机，合入 `feat/refactor-v3-fixes` 后复跑）
 - `cd backend/server && ./mvnw -Dtest=ModelSaveProbeAndGatewaySafetyTest -DfailIfNoTests=false test` → 9 tests, 0 failures。
-- `cd backend/server && ./mvnw test` → 109 tests, 0 failures, BUILD SUCCESS（含真实 PG 的 `SchemaCascadeIntegrationTest` 6 项）。
-- `cd frontend && npm run typecheck && npm run lint && npm run test:unit` → 通过；单测 13 文件 / 44 用例（含新增 `SettingsView.test.ts`）。
+- `cd backend/server && ./mvnw test` → 113 tests, 0 failures, BUILD SUCCESS（含真实 PG 的 `SchemaCascadeIntegrationTest` 6 项）。
+- `cd frontend && npm run typecheck && npm run lint && npm run test:unit` → 通过；单测 14 文件 / 51 用例（含新增 `SettingsView.test.ts`）。
 - `go -C backend/sandbox test -count=1 ./...` 与 `go -C backend/sandbox vet ./...` → 通过（合入分支的 Go 改动回归）。
 - `node scripts/verify.mjs --docs` → 0 error(s), 26 docs scanned。
 - 以上为 Java 替身/本机单测与真实 PG 集成测试，未做真实 Docker 沙箱或浏览器实跑。
