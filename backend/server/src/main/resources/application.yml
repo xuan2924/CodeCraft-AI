@@ -47,7 +47,7 @@ codecraft:
   public-origin: ${PUBLIC_ORIGIN:http://localhost:5173}
   problems-dir: ${PROBLEMS_DIR:problems}
   encryption-key: ${APP_ENCRYPTION_KEY:}
-  allow-local-model-urls: ${ALLOW_LOCAL_MODEL_URLS:true}
+  allow-local-model-urls: ${ALLOW_LOCAL_MODEL_URLS:false}
   bootstrap-admin-username: ${BOOTSTRAP_ADMIN_USERNAME:admin}
   bootstrap-admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:admin12345}
   sandbox:
