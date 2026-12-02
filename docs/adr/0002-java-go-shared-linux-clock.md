@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: v3-refactor-2026
 ---
 
 # ADR-0002：Java 与 Go 统一部署在同一 Linux 时钟域
+
+> 本文决策已被 v3 架构取代，仅用于理解旧版取舍。
+
 
 ## 背景
 

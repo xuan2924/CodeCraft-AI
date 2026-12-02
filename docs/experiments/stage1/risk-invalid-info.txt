@@ -1,9 +1,0 @@
-=== RUN   TestInterviewRiskAB
-=== RUN   TestInterviewRiskAB/missingReceiptfalse
-    interview_linux_test.go:12: B 1/1 A rejected 4
-=== RUN   TestInterviewRiskAB/missingReceipttrue
-    interview_linux_test.go:12: used_before=1/4 node_ready=false A_rejected=4/4 B_submitted=0/4 B_fixture_completed=0/4
---- FAIL: TestInterviewRiskAB (0.06s)
-    --- FAIL: TestInterviewRiskAB/missingReceiptfalse (0.06s)
-    --- PASS: TestInterviewRiskAB/missingReceipttrue (0.00s)
-FAIL

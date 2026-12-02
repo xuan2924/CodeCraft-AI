@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: v3-refactor-2026
 ---
 
 # ADR-0008：显式应用模型修订，并在完整批次边界转换不兼容历史
+
+> 本文决策已被 v3 架构取代，仅用于理解旧版取舍。
+
 
 ## 背景
 

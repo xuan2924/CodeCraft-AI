@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: v3-refactor-2026
 ---
 
 # ADR-0005：个人中心管理多连接，演练内显式切换模型
+
+> 本文决策已被 v3 架构取代，仅用于理解旧版取舍。
+
 
 ## 背景
 
