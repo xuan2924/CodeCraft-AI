@@ -128,14 +128,15 @@ public class ModelConfigService {
                             int inTok, int cachedTok, int outTok, long latencyMs, String status) {
         String usageScope = resolveUsageScope(source, target);
         UUID configId = target == null ? null : target.configId();
+        String modelId = target != null && target.modelId() != null ? target.modelId() : "unknown";
+        String protocol = target != null && target.protocol() != null ? target.protocol().name() : "UNKNOWN";
         jdbc.sql("""
             INSERT INTO llm_usage_logs
               (id, user_id, exercise_id, model_config_id, scope, source, model_id, protocol,
                input_tokens, cached_tokens, output_tokens, latency_ms, status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
-            .params(UUID.randomUUID(), userId, exerciseId, configId, usageScope, source,
-                target.modelId(), target.protocol().name(),
+            .params(UUID.randomUUID(), userId, exerciseId, configId, usageScope, source, modelId, protocol,
                 Math.max(0, inTok), Math.max(0, cachedTok), Math.max(0, outTok), Math.max(0L, latencyMs), status)
             .update();
     }

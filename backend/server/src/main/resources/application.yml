@@ -2,6 +2,9 @@ server:
   address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${JAVA_PORT:8080}
   shutdown: graceful
+  tomcat:
+    max-http-form-post-size: 33MB
+    max-swallow-size: 33MB
   error:
     include-message: never
     include-stacktrace: never
@@ -10,6 +13,10 @@ server:
 spring:
   application:
     name: codecraft-server
+  servlet:
+    multipart:
+      max-file-size: 33MB
+      max-request-size: 33MB
   threads:
     virtual:
       enabled: true

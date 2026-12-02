@@ -32,6 +32,13 @@ const (
 	maxLogBytes   = 512 * 1024
 )
 
+// RuntimeLimits defines per-problem container resource limits loaded from problem.json.
+type RuntimeLimits struct {
+	CPUs      float64
+	MemoryMiB int64
+	PIDs      int64
+}
+
 type Config struct {
 	DataDir         string
 	ProblemsDir     string
@@ -39,7 +46,9 @@ type Config struct {
 	DevImage        string
 	InternalNetwork string
 	JavaInternalURL string
+	RpcKey          string
 	MaxContainers   int
+	LookupRuntime   func(problemID string) (RuntimeLimits, bool)
 }
 
 type managedContainer struct {
@@ -137,7 +146,7 @@ func (p *DockerPool) RunTest(
 	timeoutSec int,
 	files map[string][]byte,
 ) (*TestResult, error) {
-	mc, err := p.ensureTestContainer(ctx, exerciseID)
+	mc, err := p.ensureTestContainer(ctx, exerciseID, problemID)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +171,7 @@ func (p *DockerPool) RunCommand(
 	exerciseID, problemID, wsDir, command, dir, proxyToken string,
 	onOutput func(channel string, data []byte),
 ) (*CommandResult, error) {
-	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	mc, err := p.ensureDevContainer(ctx, exerciseID, problemID, wsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +234,7 @@ func (p *DockerPool) AttachTerminal(
 	cols, rows uint32,
 	proxyToken string,
 ) (TerminalHandle, error) {
-	mc, err := p.ensureDevContainer(ctx, exerciseID, wsDir)
+	mc, err := p.ensureDevContainer(ctx, exerciseID, problemID, wsDir)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +312,7 @@ func (p *DockerPool) Close(ctx context.Context) {
 	_ = p.cli.Close()
 }
 
-func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string) (*managedContainer, error) {
+func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID, problemID string) (*managedContainer, error) {
 	p.mu.Lock()
 	if existing, ok := p.testPool[exerciseID]; ok {
 		p.mu.Unlock()
@@ -322,7 +331,7 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 	}
 	sockPath := filepath.Join(sockDir, "test.sock")
 
-	testCfg, testHostCfg, err := p.buildTestContainerSpec(exerciseID, sockDir)
+	testCfg, testHostCfg, err := p.buildTestContainerSpecForProblem(exerciseID, problemID, sockDir)
 	if err != nil {
 		p.releaseSlot()
 		return nil, fmt.Errorf("build test container spec: %w", err)
@@ -356,7 +365,7 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 	return mc, nil
 }
 
-func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir string) (*managedContainer, error) {
+func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, problemID, wsDir string) (*managedContainer, error) {
 	p.mu.Lock()
 	if existing, ok := p.devPool[exerciseID]; ok {
 		p.mu.Unlock()
@@ -372,14 +381,18 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	_ = os.MkdirAll(sockDir, 0o755)
 	_ = os.MkdirAll(cacheDir, 0o755)
 	proxySock := filepath.Join(sockDir, "proxy.sock")
-	bridge, _ := StartProxyBridge(proxySock, p.cfg.JavaInternalURL)
+	bridge, err := StartProxyBridge(proxySock, p.cfg.JavaInternalURL, exerciseID, p.cfg.RpcKey)
+	if err != nil {
+		p.releaseSlot()
+		return nil, fmt.Errorf("start proxy bridge: %w", err)
+	}
 
 	netCfg := &network.NetworkingConfig{
 		EndpointsConfig: map[string]*network.EndpointSettings{
 			p.cfg.InternalNetwork: {},
 		},
 	}
-	devCfg, devHostCfg := p.buildDevContainerSpec(exerciseID, wsDir, cacheDir, sockDir)
+	devCfg, devHostCfg := p.buildDevContainerSpecForProblem(exerciseID, problemID, wsDir, cacheDir, sockDir)
 	resp, err := p.cli.ContainerCreate(ctx, devCfg, devHostCfg, netCfg, nil, "")
 	if err != nil {
 		bridge.Close()
@@ -406,7 +419,39 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	return mc, nil
 }
 
+func (p *DockerPool) containerResources(problemID, kind string) container.Resources {
+	cpus := 1.0
+	memMiB := int64(768)
+	pids := int64(128)
+	if kind == "dev" {
+		memMiB = 1024
+		pids = 256
+	}
+	if p.cfg.LookupRuntime != nil && problemID != "" {
+		if lim, ok := p.cfg.LookupRuntime(problemID); ok {
+			if lim.CPUs > 0 {
+				cpus = lim.CPUs
+			}
+			if lim.MemoryMiB > 0 {
+				memMiB = lim.MemoryMiB
+			}
+			if lim.PIDs > 0 {
+				pids = lim.PIDs
+			}
+		}
+	}
+	return container.Resources{
+		Memory:    memMiB * 1024 * 1024,
+		NanoCPUs:  int64(cpus * 1_000_000_000),
+		PidsLimit: &pids,
+	}
+}
+
 func (p *DockerPool) buildTestContainerSpec(exerciseID, sockDir string) (*container.Config, *container.HostConfig, error) {
+	return p.buildTestContainerSpecForProblem(exerciseID, "", sockDir)
+}
+
+func (p *DockerPool) buildTestContainerSpecForProblem(exerciseID, problemID, sockDir string) (*container.Config, *container.HostConfig, error) {
 	problemsDir := strings.TrimSpace(p.cfg.ProblemsDir)
 	if problemsDir == "" {
 		return nil, nil, fmt.Errorf("problems directory is required for offline hot-test container")
@@ -423,7 +468,6 @@ func (p *DockerPool) buildTestContainerSpec(exerciseID, sockDir string) (*contai
 		return nil, nil, fmt.Errorf("problems path %q is not a directory", absProblems)
 	}
 
-	pids := int64(128)
 	ccfg := &container.Config{
 		Image: p.cfg.RunnerImage,
 		Labels: map[string]string{
@@ -434,11 +478,7 @@ func (p *DockerPool) buildTestContainerSpec(exerciseID, sockDir string) (*contai
 	}
 	hcfg := &container.HostConfig{
 		NetworkMode: "none",
-		Resources: container.Resources{
-			Memory:    768 * 1024 * 1024,
-			NanoCPUs:  1_000_000_000,
-			PidsLimit: &pids,
-		},
+		Resources:   p.containerResources(problemID, "test"),
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Mounts: []mount.Mount{
@@ -450,14 +490,17 @@ func (p *DockerPool) buildTestContainerSpec(exerciseID, sockDir string) (*contai
 }
 
 func (p *DockerPool) buildDevContainerSpec(exerciseID, wsDir, cacheDir, sockDir string) (*container.Config, *container.HostConfig) {
+	return p.buildDevContainerSpecForProblem(exerciseID, "", wsDir, cacheDir, sockDir)
+}
+
+func (p *DockerPool) buildDevContainerSpecForProblem(exerciseID, problemID, wsDir, cacheDir, sockDir string) (*container.Config, *container.HostConfig) {
 	devImage := p.cfg.DevImage
 	if devImage == "" {
 		devImage = p.cfg.RunnerImage
 	}
-	pids := int64(256)
 	ccfg := &container.Config{
 		Image:      devImage,
-		Cmd:        []string{"sleep", "infinity"},
+		Cmd:        devContainerEntrypointCmd(),
 		WorkingDir: "/workspace",
 		Labels: map[string]string{
 			labelManaged:  "true",
@@ -467,11 +510,7 @@ func (p *DockerPool) buildDevContainerSpec(exerciseID, wsDir, cacheDir, sockDir 
 	}
 	hcfg := &container.HostConfig{
 		NetworkMode: container.NetworkMode(p.cfg.InternalNetwork),
-		Resources: container.Resources{
-			Memory:    1024 * 1024 * 1024,
-			NanoCPUs:  1_000_000_000,
-			PidsLimit: &pids,
-		},
+		Resources:   p.containerResources(problemID, "dev"),
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Mounts: []mount.Mount{
@@ -652,15 +691,93 @@ func waitForSocket(ctx context.Context, sockPath string, maxWait time.Duration) 
 	return fmt.Errorf("timed out waiting for HotTestDaemon socket %s", sockPath)
 }
 
+const (
+	containerProxySockPath = "/run/codecraft/proxy.sock"
+	containerProxyHTTPPort = "18080"
+	containerProxyBaseURL  = "http://127.0.0.1:" + containerProxyHTTPPort
+)
+
+const devProxyRelayJavaSource = `import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+
+public class ProxyRelay {
+  public static void main(String[] args) throws Exception {
+    int port = args.length > 0 ? Integer.parseInt(args[0]) : 18080;
+    String sock = args.length > 1 ? args[1] : "/run/codecraft/proxy.sock";
+    var uds = UnixDomainSocketAddress.of(sock);
+    var ss = ServerSocketChannel.open();
+    ss.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+    while (true) {
+      SocketChannel client = ss.accept();
+      Thread.startVirtualThread(() -> handle(client, uds));
+    }
+  }
+
+  static void handle(SocketChannel client, UnixDomainSocketAddress uds) {
+    try (client; SocketChannel upstream = SocketChannel.open(uds)) {
+      Thread reqPump = Thread.startVirtualThread(() -> {
+        try {
+          pump(client, upstream);
+          upstream.shutdownOutput();
+        } catch (IOException ignored) {
+          closeQuiet(upstream);
+        }
+      });
+      pump(upstream, client);
+      closeQuiet(client);
+      reqPump.join();
+    } catch (Exception ignored) {
+    }
+  }
+
+  static void pump(SocketChannel src, SocketChannel dst) throws IOException {
+    ByteBuffer buf = ByteBuffer.allocate(8192);
+    while (src.read(buf) != -1) {
+      buf.flip();
+      while (buf.hasRemaining()) {
+        dst.write(buf);
+      }
+      buf.clear();
+    }
+  }
+
+  static void closeQuiet(SocketChannel ch) {
+    try { ch.close(); } catch (IOException ignored) {}
+  }
+}`
+
+func devContainerEntrypointCmd() []string {
+	script := fmt.Sprintf(
+		"if command -v java >/dev/null 2>&1; then\n"+
+			"  cat <<'EOF' > /tmp/ProxyRelay.java\n%s\nEOF\n"+
+			"  java -Xmx64m /tmp/ProxyRelay.java %s %s >/tmp/proxy-relay.log 2>&1 &\n"+
+			"fi\n"+
+			"exec sleep infinity",
+		devProxyRelayJavaSource, containerProxyHTTPPort, containerProxySockPath,
+	)
+	return []string{"sh", "-c", script}
+}
+
+// devContainerEnv constructs container exec environment variables for the Host LLM Proxy.
+// Real provider API keys never enter containers; only the short-lived HMAC proxyToken is injected.
+// Clients can use UDS (CODECRAFT_LLM_PROXY_SOCK) or standard OPENAI_BASE_URL / ANTHROPIC_BASE_URL conventions.
 func devContainerEnv(proxyToken string) []string {
 	env := []string{
 		"MAVEN_OPTS=-Dmaven.repo.local=/cache/m2",
-		"CODECRAFT_LLM_PROXY_SOCK=/run/codecraft/proxy.sock",
+		"CODECRAFT_LLM_PROXY_SOCK=" + containerProxySockPath,
+		"CODECRAFT_LLM_PROXY_BASE_URL=" + containerProxyBaseURL,
 	}
 	if proxyToken != "" {
 		env = append(env,
 			"OPENAI_API_KEY="+proxyToken,
+			"OPENAI_BASE_URL="+containerProxyBaseURL+"/v1",
 			"ANTHROPIC_API_KEY="+proxyToken,
+			"ANTHROPIC_BASE_URL="+containerProxyBaseURL,
 			"CODECRAFT_LLM_PROXY_TOKEN="+proxyToken,
 		)
 	}
