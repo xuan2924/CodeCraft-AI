@@ -78,6 +78,32 @@ jobs:
         run: |
           cd backend/server && ./mvnw -B -ntp -DskipTests test-compile
           cd ../sandbox && go test -run '^$' ./...
+      # Heavy-only evidence that the Windows host cannot produce: race detector and
+      # real Docker Base+Challenge runs across all three problems.
+      - name: Go race detector
+        if: matrix.lane == 'heavy'
+        working-directory: backend/sandbox
+        run: go test -race -count=1 ./...
+      - name: Proto generation drift
+        if: matrix.lane == 'heavy'
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          protoc_version="$(sed -n 's:.*<protobuf.version>\(.*\)</protobuf.version>.*:\1:p' backend/server/pom.xml | head -n 1)"
+          protoc_bin="$(find "$HOME/.m2/repository/com/google/protobuf/protoc/$protoc_version" -name 'protoc-*-linux-x86_64.exe' | head -n 1)"
+          chmod +x "$protoc_bin"
+          PROTOC="$protoc_bin" node scripts/generate-proto.mjs
+          git diff --exit-code -- backend/sandbox/internal/gen
+      - name: Build L2 runner image
+        if: matrix.lane == 'heavy'
+        run: node scripts/build-runner.mjs
+      - name: Real Docker Base+Challenge regression
+        if: matrix.lane == 'heavy'
+        working-directory: backend/sandbox
+        env:
+          CODECRAFT_REAL_DOCKER_TEST: '1'
+        run: go test -count=1 -run 'TestRealDocker' -v ./internal/runner
       - run: node scripts/verify.mjs --quick
         if: matrix.lane == 'quick'
       - name: Build smoke applications

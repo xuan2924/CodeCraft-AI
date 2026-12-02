@@ -1,0 +1,9 @@
+# The runner image only needs runner/*.java; keep the CI build context small.
+.git
+.github
+frontend/node_modules
+frontend/dist
+backend/server/target
+backend/sandbox
+node_modules
+.runtime
