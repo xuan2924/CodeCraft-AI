@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const props = defineProps<{
   exerciseId: string;
@@ -16,7 +16,13 @@ let ws: WebSocket | null = null;
 let resizeObs: ResizeObserver | null = null;
 
 async function connect() {
-  if (!container.value || !props.active || !props.controlToken) return;
+  if (!container.value) return;
+  if (!props.active || !props.controlToken) {
+    disconnect();
+    status.value = 'closed';
+    errMsg.value = '当前标签页未持有活跃演练控制权，请先接管控制权后再重连终端';
+    return;
+  }
   disconnect();
   status.value = 'connecting';
   errMsg.value = '';
@@ -54,9 +60,13 @@ async function connect() {
   };
   ws.onmessage = (ev) => {
     try {
-      const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string; code?: number };
+      const msg = JSON.parse(String(ev.data)) as { type: string; data?: string; message?: string; code?: number; reason?: string };
       if (msg.type === 'output' && msg.data) {
         term?.write(msg.data);
+      } else if (msg.type === 'kicked') {
+        errMsg.value = msg.message ?? '终端连接已被服务端断开';
+        status.value = 'closed';
+        term?.writeln(`\r\n\x1b[33m[disconnected] ${errMsg.value}\x1b[0m`);
       } else if (msg.type === 'error') {
         errMsg.value = msg.message ?? 'Terminal error';
         term?.writeln(`\r\n\x1b[31m[error] ${errMsg.value}\x1b[0m`);
@@ -71,7 +81,16 @@ async function connect() {
     status.value = 'error';
     errMsg.value = '无法连接开发容器终端（请确认 Go 沙箱与 Docker 运行中）';
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    if (!errMsg.value) {
+      if (ev.code === 4001) {
+        errMsg.value = '控制权已被其他标签页接管，请先接管控制权后点击重连终端';
+      } else if (ev.code === 4002) {
+        errMsg.value = '演练已结束，终端连接已断开';
+      } else if (ev.reason) {
+        errMsg.value = ev.reason;
+      }
+    }
     if (status.value !== 'error') status.value = 'closed';
   };
 }
@@ -108,6 +127,17 @@ onMounted(() => {
     void connect();
   }
 });
+
+watch(
+  () => [props.active, props.controlToken] as const,
+  ([active, token], [prevActive, prevToken]) => {
+    if (active && token && (!prevActive || token !== prevToken)) {
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        void connect();
+      }
+    }
+  },
+);
 
 onBeforeUnmount(() => {
   resizeObs?.disconnect();
