@@ -53,7 +53,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Core 3-state exercise service (READY -> ACTIVE -> ENDED) with BASE -> CHALLENGE gating,
@@ -75,6 +74,7 @@ public class ExerciseService {
     private final ExecutorService virtualExecutor;
     private final ObjectMapper mapper;
     private final AppProperties properties;
+    private final ExerciseStore store;
 
     @Autowired
     public ExerciseService(
@@ -88,7 +88,8 @@ public class ExerciseService {
         ProxyTokenService proxyTokens,
         ExecutorService virtualExecutor,
         ObjectMapper mapper,
-        AppProperties properties
+        AppProperties properties,
+        ExerciseStore store
     ) {
         this.jdbc = jdbc;
         this.problems = problems;
@@ -101,6 +102,24 @@ public class ExerciseService {
         this.virtualExecutor = virtualExecutor;
         this.mapper = mapper;
         this.properties = properties;
+        this.store = store;
+    }
+
+    public ExerciseService(
+        JdbcClient jdbc,
+        ProblemCatalog problems,
+        SandboxGateway sandbox,
+        RedisStateService redis,
+        SseHub sseHub,
+        ControlBus controlBus,
+        ModelConfigService modelConfigs,
+        ProxyTokenService proxyTokens,
+        ExecutorService virtualExecutor,
+        ObjectMapper mapper,
+        AppProperties properties
+    ) {
+        this(jdbc, problems, sandbox, redis, sseHub, controlBus, modelConfigs, proxyTokens,
+            virtualExecutor, mapper, properties, new ExerciseStore(jdbc));
     }
 
     public ExerciseService(
@@ -116,86 +135,33 @@ public class ExerciseService {
         AppProperties properties
     ) {
         this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
-            modelConfigs, proxyTokens, virtualExecutor, mapper, properties);
-    }
-
-    public ExerciseService(
-        JdbcClient jdbc,
-        ProblemCatalog problems,
-        SandboxGateway sandbox,
-        RedisStateService redis,
-        SseHub sseHub,
-        ModelConfigService modelConfigs,
-        ProxyTokenService proxyTokens,
-        ExecutorService virtualExecutor,
-        ObjectMapper mapper
-    ) {
-        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
-            modelConfigs, proxyTokens, virtualExecutor, mapper, null);
+            modelConfigs, proxyTokens, virtualExecutor, mapper, properties, new ExerciseStore(jdbc));
     }
 
     public List<ExerciseView> list(UserSession user) {
-        return jdbc.sql("""
-            SELECT id, user_id, problem_id, problem_title, sandbox_node_id, state, stage, revision,
-                   duration_seconds, started_at, ended_at, selected_model_id, approval_mode, created_at, updated_at
-            FROM exercises WHERE user_id = ? ORDER BY created_at DESC LIMIT 50
-            """)
-            .param(user.userId())
-            .query(this::mapExercise)
-            .list();
+        return store.list(user.userId());
     }
 
     public ExerciseView requireOwned(UUID userId, UUID exerciseId) {
-        return jdbc.sql("""
-            SELECT id, user_id, problem_id, problem_title, sandbox_node_id, state, stage, revision,
-                   duration_seconds, started_at, ended_at, selected_model_id, approval_mode, created_at, updated_at
-            FROM exercises WHERE id = ? AND user_id = ?
-            """)
-            .params(exerciseId, userId)
-            .query(this::mapExercise)
-            .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Exercise not found"));
+        return store.requireOwned(userId, exerciseId);
     }
 
     public Optional<String> findStateForOwner(UUID userId, UUID exerciseId) {
-        return jdbc.sql("SELECT state FROM exercises WHERE id = ? AND user_id = ?")
-            .params(exerciseId, userId)
-            .query(String.class)
-            .optional();
+        return store.findStateForOwner(userId, exerciseId);
     }
 
     public ExerciseView requireById(UUID exerciseId) {
-        return jdbc.sql("""
-            SELECT id, user_id, problem_id, problem_title, sandbox_node_id, state, stage, revision,
-                   duration_seconds, started_at, ended_at, selected_model_id, approval_mode, created_at, updated_at
-            FROM exercises WHERE id = ?
-            """)
-            .param(exerciseId)
-            .query(this::mapExercise)
-            .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Exercise not found"));
+        return store.requireById(exerciseId);
     }
 
-    @Transactional
     public ExerciseView create(UserSession user, CreateExerciseRequest req) {
         if (req == null || req.problemId() == null || req.problemId().isBlank()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "problemId is required");
         }
         ProblemCatalog.ProblemDefinition def = problems.require(req.problemId().trim());
 
-        // Lock user row inside transaction to serialize concurrent exercise creation per user
-        jdbc.sql("SELECT id FROM users WHERE id = ? FOR UPDATE")
-            .param(user.userId())
-            .query(UUID.class)
-            .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "User not found"));
-
-        int maxUnfinished = properties.maxUnfinishedExercises();
-        Integer unfinished = jdbc.sql("SELECT count(*) FROM exercises WHERE user_id = ? AND state <> 'ENDED'")
-            .param(user.userId())
-            .query(Integer.class)
-            .single();
-        if (unfinished != null && unfinished >= maxUnfinished) {
+        int maxUnfinished = properties != null ? properties.maxUnfinishedExercises() : 5;
+        if (store.countUnfinished(user.userId()) >= maxUnfinished) {
             throw new BusinessException(ErrorCode.CONFLICT,
                 "Maximum unfinished exercises limit reached (" + maxUnfinished + ")");
         }
@@ -208,83 +174,75 @@ public class ExerciseService {
         }
         String approvalMode = "ASK".equalsIgnoreCase(req.approvalMode()) ? "ASK" : "AUTO";
 
+        // Provision remote workspace outside any DB transaction; compensate if DB persistence fails.
         WorkspaceSnapshot snap = sandbox.createWorkspace(nodeId, id.toString(), def.summary().id());
-        jdbc.sql("""
-            INSERT INTO exercises
-              (id, user_id, problem_id, problem_title, sandbox_node_id, state, stage, revision,
-               duration_seconds, selected_model_id, approval_mode)
-            VALUES (?, ?, ?, ?, ?, 'READY', 'BASE', ?, ?, ?, ?)
-            """)
-            .params(id, user.userId(), def.summary().id(), def.summary().title(), nodeId,
-                snap.getRevision(), def.summary().durationSeconds(), modelId, approvalMode)
-            .update();
-        return requireOwned(user.userId(), id);
+        try {
+            return store.insertCreatedExercise(
+                id,
+                user.userId(),
+                def.summary().id(),
+                def.summary().title(),
+                nodeId,
+                snap.getRevision(),
+                def.summary().durationSeconds(),
+                modelId,
+                approvalMode,
+                maxUnfinished
+            );
+        } catch (Throwable ex) {
+            compensateDeleteWorkspace(nodeId, id);
+            throw ex;
+        }
     }
 
-    @Transactional
     public ExerciseView start(UserSession user, UUID exerciseId, String controlToken) {
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
         redis.verifyControl(exerciseId, user.userId(), controlToken);
         if ("ENDED".equals(ex.state())) {
             throw new BusinessException(ErrorCode.CONFLICT, "Ended exercise cannot be restarted");
         }
-        if ("READY".equals(ex.state())) {
-            jdbc.sql("UPDATE exercises SET state = 'ACTIVE', started_at = now(), updated_at = now() WHERE id = ?")
-                .param(exerciseId)
-                .update();
-            AppConfig.afterCommit(() -> sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ACTIVE", "stage", ex.stage())));
+        ExerciseStore.TransitionResult res = store.markActiveIfReady(user.userId(), exerciseId);
+        if (res.changed()) {
+            AppConfig.afterCommit(() ->
+                sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ACTIVE", "stage", res.exercise().stage())));
         }
-        return requireOwned(user.userId(), exerciseId);
+        return res.exercise();
     }
 
-    @Transactional
     public ExerciseView advanceChallenge(UserSession user, UUID exerciseId, String controlToken) {
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
         redis.verifyControl(exerciseId, user.userId(), controlToken);
         requireActive(ex);
-        if ("CHALLENGE".equals(ex.stage())) {
-            return ex;
+        ExerciseStore.TransitionResult res = store.advanceToChallenge(user.userId(), exerciseId);
+        if (res.changed()) {
+            AppConfig.afterCommit(() ->
+                sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ACTIVE", "stage", "CHALLENGE")));
         }
-        if (!hasPassedBase(exerciseId)) {
-            throw new BusinessException(ErrorCode.CONFLICT, "Must pass BASE hidden tests before entering CHALLENGE stage");
-        }
-        jdbc.sql("UPDATE exercises SET stage = 'CHALLENGE', updated_at = now() WHERE id = ?")
-            .param(exerciseId)
-            .update();
-        AppConfig.afterCommit(() -> sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ACTIVE", "stage", "CHALLENGE")));
-        return requireOwned(user.userId(), exerciseId);
+        return res.exercise();
     }
 
-    @Transactional
     public ExerciseView end(UserSession user, UUID exerciseId, String controlToken) {
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
         redis.verifyControl(exerciseId, user.userId(), controlToken);
-        if ("ENDED".equals(ex.state())) {
-            return ex;
+        if ("READY".equals(ex.state())) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                "Cannot end exercise before it has started (current: READY)");
         }
-        jdbc.sql("UPDATE exercises SET state = 'ENDED', ended_at = now(), updated_at = now() WHERE id = ?")
-            .param(exerciseId)
-            .update();
-        jdbc.sql("""
-            INSERT INTO evaluation_reports (exercise_id, state)
-            VALUES (?, 'QUEUED')
-            ON CONFLICT (exercise_id) DO UPDATE SET state = 'QUEUED', error_message = NULL, updated_at = now()
-            """)
-            .param(exerciseId)
-            .update();
-        AppConfig.afterCommit(() -> {
-            redis.enqueueReport(exerciseId, user.userId());
-            controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
-            sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ENDED", "stage", ex.stage(), "reportState", "QUEUED"));
-        });
-        return requireOwned(user.userId(), exerciseId);
+        ExerciseStore.TransitionResult res = store.markEndedAndQueueReport(user.userId(), exerciseId);
+        if (res.changed()) {
+            AppConfig.afterCommit(() -> {
+                redis.enqueueReport(exerciseId, user.userId());
+                controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
+                sseHub.broadcast(exerciseId, "exercise_state",
+                    Map.of("state", "ENDED", "stage", res.exercise().stage(), "reportState", "QUEUED"));
+            });
+        }
+        return res.exercise();
     }
 
-    @Transactional
     public void delete(UserSession user, UUID exerciseId, String controlToken) {
-        ExerciseView ex = requireOwned(user.userId(), exerciseId);
         redis.verifyControl(exerciseId, user.userId(), controlToken);
-        jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, user.userId()).update();
+        ExerciseView ex = store.deleteOwned(user.userId(), exerciseId);
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
             controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
@@ -297,16 +255,24 @@ public class ExerciseService {
     }
 
     public ExerciseView updateSettings(UserSession user, UUID exerciseId, String controlToken, UpdateSettingsRequest req) {
+        if (req == null) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Settings payload is required");
+        }
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
+        if ("ENDED".equals(ex.state())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Ended exercise settings cannot be modified");
+        }
         redis.verifyControl(exerciseId, user.userId(), controlToken);
-        UUID modelId = req.selectedModelId() != null ? req.selectedModelId() : ex.selectedModelId();
-        String mode = req.approvalMode() != null
-            ? ("ASK".equalsIgnoreCase(req.approvalMode()) ? "ASK" : "AUTO")
-            : ex.approvalMode();
-        jdbc.sql("UPDATE exercises SET selected_model_id = ?, approval_mode = ?, updated_at = now() WHERE id = ?")
-            .params(modelId, mode, exerciseId)
-            .update();
-        return requireOwned(user.userId(), exerciseId);
+        return store.updateSettings(user.userId(), exerciseId, req);
+    }
+
+    private void compensateDeleteWorkspace(String nodeId, UUID exerciseId) {
+        try {
+            sandbox.deleteWorkspace(nodeId, exerciseId.toString());
+        } catch (Exception cleanupEx) {
+            LOG.warn("Failed to compensate remote workspace {} on node {} after DB failure: {}",
+                exerciseId, nodeId, cleanupEx.getMessage());
+        }
     }
 
     // --- Multi-Tab Control ---
@@ -702,17 +668,11 @@ public class ExerciseService {
     }
 
     public boolean hasPassedBase(UUID exerciseId) {
-        Integer cnt = jdbc.sql("SELECT count(*) FROM test_runs WHERE exercise_id = ? AND target = 'BASE' AND state = 'PASSED'")
-            .param(exerciseId)
-            .query(Integer.class)
-            .single();
-        return cnt != null && cnt > 0;
+        return store.hasPassedBase(exerciseId);
     }
 
     public void updateRevision(UUID exerciseId, long revision) {
-        jdbc.sql("UPDATE exercises SET revision = GREATEST(revision, ?), updated_at = now() WHERE id = ?")
-            .params(revision, exerciseId)
-            .update();
+        store.updateRevision(exerciseId, revision);
     }
 
     private TestRunView findTestRun(UUID id) {
@@ -741,26 +701,6 @@ public class ExerciseService {
         if (!"ACTIVE".equals(ex.state())) {
             throw new BusinessException(ErrorCode.CONFLICT, "Exercise must be ACTIVE (current: " + ex.state() + ")");
         }
-    }
-
-    private ExerciseView mapExercise(ResultSet rs, int row) throws SQLException {
-        return new ExerciseView(
-            UUID.fromString(rs.getString("id")),
-            UUID.fromString(rs.getString("user_id")),
-            rs.getString("problem_id"),
-            rs.getString("problem_title"),
-            rs.getString("sandbox_node_id"),
-            rs.getString("state"),
-            rs.getString("stage"),
-            rs.getLong("revision"),
-            rs.getInt("duration_seconds"),
-            toInstant(rs.getTimestamp("started_at")),
-            toInstant(rs.getTimestamp("ended_at")),
-            toUuid(rs.getString("selected_model_id")),
-            rs.getString("approval_mode"),
-            toInstant(rs.getTimestamp("created_at")),
-            toInstant(rs.getTimestamp("updated_at"))
-        );
     }
 
     private TestRunView mapTestRun(ResultSet rs, int row) throws SQLException {
@@ -822,9 +762,5 @@ public class ExerciseService {
 
     private static Instant toInstant(Timestamp ts) {
         return ts == null ? null : ts.toInstant();
-    }
-
-    private static UUID toUuid(String raw) {
-        return raw == null || raw.isBlank() ? null : UUID.fromString(raw);
     }
 }

@@ -2,6 +2,7 @@ package ai.codecraft.redis;
 
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.common.Secrets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -150,7 +151,15 @@ public class RedisStateService {
         this(redis, Clock.systemUTC());
     }
 
-    public record ControlLease(String status, String token, long generation) {}
+    public record ControlLease(String status, String token, long generation) {
+        @Override
+        public String toString() {
+            return "ControlLease[status=" + status
+                + ", token=" + Secrets.mask(token)
+                + ", generation=" + generation
+                + "]";
+        }
+    }
 
     // --- Sessions ---
 

@@ -42,6 +42,36 @@ interface RequestOpts {
   signal?: AbortSignal;
 }
 
+const INVALID_RESPONSE = 'INVALID_RESPONSE';
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validates the response envelope at the network boundary; returns null for malformed JSON/shape. */
+function parseEnvelope(text: string): ApiEnvelope<unknown> | null {
+  if (!text) {
+    return null;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObject(raw)) {
+    return null;
+  }
+  const { code, message, data, traceId } = raw;
+  if (typeof code !== 'string' || typeof message !== 'string' || !('data' in raw)) {
+    return null;
+  }
+  if (traceId !== undefined && typeof traceId !== 'string') {
+    return null;
+  }
+  return { code, message, data, traceId };
+}
+
 async function request<T>(url: string, opts: RequestOpts = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) {
@@ -58,16 +88,22 @@ async function request<T>(url: string, opts: RequestOpts = {}): Promise<T> {
     signal: opts.signal,
   });
   const text = await res.text();
-  let parsed: ApiEnvelope<T> | null = null;
-  try {
-    parsed = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;
-  } catch {
-    // non-json error
-  }
+  const envelope = parseEnvelope(text);
   if (!res.ok) {
-    throw new ApiError(res.status, parsed?.code ?? 'HTTP_ERROR', parsed?.message ?? (text || res.statusText));
+    throw new ApiError(
+      res.status,
+      envelope?.code ?? 'HTTP_ERROR',
+      envelope?.message ?? (text || res.statusText),
+    );
   }
-  return (parsed?.data ?? (undefined as T));
+  if (!envelope) {
+    throw new ApiError(res.status, INVALID_RESPONSE, 'Malformed API response envelope');
+  }
+  if (envelope.code !== 'OK') {
+    throw new ApiError(res.status, envelope.code, envelope.message);
+  }
+  // The envelope is validated above; the payload shape is owned by the backend HTTP contract.
+  return envelope.data as T;
 }
 
 export const authApi = {
@@ -138,8 +174,8 @@ export const exerciseApi = {
     request<ExerciseItem>(`/api/exercises/${id}/advance-challenge`, { method: 'POST', controlToken }),
   end: (id: string, controlToken: string) =>
     request<ExerciseItem>(`/api/exercises/${id}/end`, { method: 'POST', controlToken }),
-  readFile: (id: string, path: string) =>
-    request<FileContent>(`/api/exercises/${id}/files/read?path=${encodeURIComponent(path)}`),
+  readFile: (id: string, path: string, signal?: AbortSignal) =>
+    request<FileContent>(`/api/exercises/${id}/files/read?path=${encodeURIComponent(path)}`, { signal }),
   saveFile: (id: string, controlToken: string, path: string, content: string, expectedRevision: number) =>
     request<FileTree>(`/api/exercises/${id}/files/save`, {
       method: 'PUT',
@@ -179,8 +215,8 @@ export const exerciseApi = {
 };
 
 export const copilotApi = {
-  listConversations: (exerciseId: string) =>
-    request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`),
+  listConversations: (exerciseId: string, signal?: AbortSignal) =>
+    request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`, { signal }),
   createConversation: (exerciseId: string, controlToken: string, title?: string) =>
     request<CopilotConversation>(`/api/exercises/${exerciseId}/copilot/conversations`, {
       method: 'POST',
@@ -232,8 +268,8 @@ export const copilotApi = {
 };
 
 export const aiApi = {
-  listInterviewer: (exerciseId: string) =>
-    request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`),
+  listInterviewer: (exerciseId: string, signal?: AbortSignal) =>
+    request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`, { signal }),
   askInterviewer: (
     exerciseId: string,
     controlToken: string,
@@ -246,8 +282,8 @@ export const aiApi = {
       controlToken,
       body: { mode, content, hintLevel },
     }),
-  getReport: (exerciseId: string) =>
-    request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`),
+  getReport: (exerciseId: string, signal?: AbortSignal) =>
+    request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`, { signal }),
   retryReport: (exerciseId: string, controlToken: string) =>
     request<EvaluationReport>(`/api/exercises/${exerciseId}/report/retry`, { method: 'POST', controlToken }),
 };
