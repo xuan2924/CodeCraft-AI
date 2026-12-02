@@ -34,7 +34,9 @@ const (
 
 type Config struct {
 	DataDir         string
+	ProblemsDir     string
 	RunnerImage     string
+	DevImage        string
 	InternalNetwork string
 	JavaInternalURL string
 	MaxContainers   int
@@ -70,8 +72,21 @@ func NewDockerPool(ctx context.Context, cfg Config) (*DockerPool, error) {
 	if cfg.RunnerImage == "" {
 		cfg.RunnerImage = "codecraft-runner:latest"
 	}
+	if cfg.DevImage == "" {
+		cfg.DevImage = cfg.RunnerImage
+	}
 	if cfg.InternalNetwork == "" {
 		cfg.InternalNetwork = "codecraft_sandbox_internal"
+	}
+	if cfg.DataDir != "" {
+		if abs, err := filepath.Abs(cfg.DataDir); err == nil {
+			cfg.DataDir = abs
+		}
+	}
+	if cfg.ProblemsDir != "" {
+		if abs, err := filepath.Abs(cfg.ProblemsDir); err == nil {
+			cfg.ProblemsDir = abs
+		}
 	}
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
@@ -307,30 +322,12 @@ func (p *DockerPool) ensureTestContainer(ctx context.Context, exerciseID string)
 	}
 	sockPath := filepath.Join(sockDir, "test.sock")
 
-	pids := int64(128)
-	resp, err := p.cli.ContainerCreate(ctx,
-		&container.Config{
-			Image: p.cfg.RunnerImage,
-			Labels: map[string]string{
-				labelManaged:  "true",
-				labelExercise: exerciseID,
-				labelKind:     "test",
-			},
-		},
-		&container.HostConfig{
-			NetworkMode: "none",
-			Resources: container.Resources{
-				Memory:    768 * 1024 * 1024,
-				NanoCPUs:  1_000_000_000,
-				PidsLimit: &pids,
-			},
-			CapDrop:     []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges:true"},
-			Mounts: []mount.Mount{
-				{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
-			},
-		},
-		nil, nil, "")
+	testCfg, testHostCfg, err := p.buildTestContainerSpec(exerciseID, sockDir)
+	if err != nil {
+		p.releaseSlot()
+		return nil, fmt.Errorf("build test container spec: %w", err)
+	}
+	resp, err := p.cli.ContainerCreate(ctx, testCfg, testHostCfg, nil, nil, "")
 	if err != nil {
 		p.releaseSlot()
 		return nil, fmt.Errorf("create test container: %w", err)
@@ -377,39 +374,13 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	proxySock := filepath.Join(sockDir, "proxy.sock")
 	bridge, _ := StartProxyBridge(proxySock, p.cfg.JavaInternalURL)
 
-	pids := int64(256)
 	netCfg := &network.NetworkingConfig{
 		EndpointsConfig: map[string]*network.EndpointSettings{
 			p.cfg.InternalNetwork: {},
 		},
 	}
-	resp, err := p.cli.ContainerCreate(ctx,
-		&container.Config{
-			Image:      p.cfg.RunnerImage,
-			Cmd:        []string{"sleep", "infinity"},
-			WorkingDir: "/workspace",
-			Labels: map[string]string{
-				labelManaged:  "true",
-				labelExercise: exerciseID,
-				labelKind:     "dev",
-			},
-		},
-		&container.HostConfig{
-			NetworkMode: container.NetworkMode(p.cfg.InternalNetwork),
-			Resources: container.Resources{
-				Memory:    1024 * 1024 * 1024,
-				NanoCPUs:  1_000_000_000,
-				PidsLimit: &pids,
-			},
-			CapDrop:     []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges:true"},
-			Mounts: []mount.Mount{
-				{Type: mount.TypeBind, Source: wsDir, Target: "/workspace"},
-				{Type: mount.TypeBind, Source: cacheDir, Target: "/cache"},
-				{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
-			},
-		},
-		netCfg, nil, "")
+	devCfg, devHostCfg := p.buildDevContainerSpec(exerciseID, wsDir, cacheDir, sockDir)
+	resp, err := p.cli.ContainerCreate(ctx, devCfg, devHostCfg, netCfg, nil, "")
 	if err != nil {
 		bridge.Close()
 		p.releaseSlot()
@@ -433,6 +404,83 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	p.devPool[exerciseID] = mc
 	p.mu.Unlock()
 	return mc, nil
+}
+
+func (p *DockerPool) buildTestContainerSpec(exerciseID, sockDir string) (*container.Config, *container.HostConfig, error) {
+	problemsDir := strings.TrimSpace(p.cfg.ProblemsDir)
+	if problemsDir == "" {
+		return nil, nil, fmt.Errorf("problems directory is required for offline hot-test container")
+	}
+	absProblems, err := filepath.Abs(problemsDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve problems directory %q: %w", problemsDir, err)
+	}
+	info, err := os.Stat(absProblems)
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat problems directory %q: %w", absProblems, err)
+	}
+	if !info.IsDir() {
+		return nil, nil, fmt.Errorf("problems path %q is not a directory", absProblems)
+	}
+
+	pids := int64(128)
+	ccfg := &container.Config{
+		Image: p.cfg.RunnerImage,
+		Labels: map[string]string{
+			labelManaged:  "true",
+			labelExercise: exerciseID,
+			labelKind:     "test",
+		},
+	}
+	hcfg := &container.HostConfig{
+		NetworkMode: "none",
+		Resources: container.Resources{
+			Memory:    768 * 1024 * 1024,
+			NanoCPUs:  1_000_000_000,
+			PidsLimit: &pids,
+		},
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges:true"},
+		Mounts: []mount.Mount{
+			{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
+			{Type: mount.TypeBind, Source: absProblems, Target: "/opt/problems", ReadOnly: true},
+		},
+	}
+	return ccfg, hcfg, nil
+}
+
+func (p *DockerPool) buildDevContainerSpec(exerciseID, wsDir, cacheDir, sockDir string) (*container.Config, *container.HostConfig) {
+	devImage := p.cfg.DevImage
+	if devImage == "" {
+		devImage = p.cfg.RunnerImage
+	}
+	pids := int64(256)
+	ccfg := &container.Config{
+		Image:      devImage,
+		Cmd:        []string{"sleep", "infinity"},
+		WorkingDir: "/workspace",
+		Labels: map[string]string{
+			labelManaged:  "true",
+			labelExercise: exerciseID,
+			labelKind:     "dev",
+		},
+	}
+	hcfg := &container.HostConfig{
+		NetworkMode: container.NetworkMode(p.cfg.InternalNetwork),
+		Resources: container.Resources{
+			Memory:    1024 * 1024 * 1024,
+			NanoCPUs:  1_000_000_000,
+			PidsLimit: &pids,
+		},
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges:true"},
+		Mounts: []mount.Mount{
+			{Type: mount.TypeBind, Source: wsDir, Target: "/workspace"},
+			{Type: mount.TypeBind, Source: cacheDir, Target: "/cache"},
+			{Type: mount.TypeBind, Source: sockDir, Target: "/run/codecraft"},
+		},
+	}
+	return ccfg, hcfg
 }
 
 func (p *DockerPool) removeTestContainer(ctx context.Context, exerciseID string, mc *managedContainer) {
