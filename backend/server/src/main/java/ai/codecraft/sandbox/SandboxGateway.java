@@ -44,7 +44,7 @@ public class SandboxGateway {
     }
 
     public WorkspaceSnapshot createWorkspace(String nodeId, String exerciseId, String problemId) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(15, TimeUnit.SECONDS)
             .createWorkspace(CreateWorkspaceRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -53,26 +53,26 @@ public class SandboxGateway {
     }
 
     public void deleteWorkspace(String nodeId, String exerciseId) {
-        call(() -> router.blocking(nodeId)
+        call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(10, TimeUnit.SECONDS)
             .deleteWorkspace(WorkspaceRef.newBuilder().setExerciseId(exerciseId).build()));
     }
 
     public WorkspaceSnapshot getWorkspace(String nodeId, String exerciseId) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(10, TimeUnit.SECONDS)
             .getWorkspace(WorkspaceRef.newBuilder().setExerciseId(exerciseId).build()));
     }
 
     public ReadFileResponse readFile(String nodeId, String exerciseId, String path) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(10, TimeUnit.SECONDS)
             .readFile(ReadFileRequest.newBuilder().setExerciseId(exerciseId).setPath(path).build()));
     }
 
     public GrepResponse grep(String nodeId, String exerciseId, String pattern, String pathPrefix,
                              boolean isRegex, int contextLines, int limit) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(10, TimeUnit.SECONDS)
             .grepWorkspace(GrepRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -86,7 +86,7 @@ public class SandboxGateway {
 
     public ApplyBatchResponse applyBatch(String nodeId, String exerciseId, long expectedRev, long fenceEpoch,
                                          String commitMessage, List<FileChange> changes) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(15, TimeUnit.SECONDS)
             .applyBatch(ApplyBatchRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -98,7 +98,7 @@ public class SandboxGateway {
     }
 
     public HistoryResponse history(String nodeId, String exerciseId, int limit, String commitHash) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(15, TimeUnit.SECONDS)
             .history(HistoryRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -109,7 +109,7 @@ public class SandboxGateway {
 
     public ApplyBatchResponse restoreRevision(String nodeId, String exerciseId, long expectedRev, long fenceEpoch,
                                               String commitHash, String mode) {
-        return call(() -> router.blocking(nodeId)
+        return call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(15, TimeUnit.SECONDS)
             .restoreRevision(RestoreRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -121,7 +121,7 @@ public class SandboxGateway {
     }
 
     public void runTest(String nodeId, RunTestRequest req, Consumer<ExecutionEvent> onEvent) {
-        call(() -> {
+        call(nodeId, () -> {
             Iterator<ExecutionEvent> it = router.blocking(nodeId)
                 .withDeadlineAfter(120, TimeUnit.SECONDS)
                 .runTest(req);
@@ -133,7 +133,7 @@ public class SandboxGateway {
     }
 
     public void runCommand(String nodeId, RunCommandRequest req, Consumer<ExecutionEvent> onEvent) {
-        call(() -> {
+        call(nodeId, () -> {
             Iterator<ExecutionEvent> it = router.blocking(nodeId)
                 .withDeadlineAfter(150, TimeUnit.SECONDS)
                 .runCommand(req);
@@ -145,7 +145,7 @@ public class SandboxGateway {
     }
 
     public void stopExecution(String nodeId, String exerciseId, String executionId) {
-        call(() -> router.blocking(nodeId)
+        call(nodeId, () -> router.blocking(nodeId)
             .withDeadlineAfter(5, TimeUnit.SECONDS)
             .stopExecution(StopExecutionRequest.newBuilder()
                 .setExerciseId(exerciseId)
@@ -160,15 +160,19 @@ public class SandboxGateway {
         return router.async(nodeId).attachTerminal(responseObserver);
     }
 
-    private <T> T call(java.util.function.Supplier<T> fn) {
+    private <T> T call(String nodeId, java.util.function.Supplier<T> fn) {
         try {
             return fn.get();
         } catch (StatusRuntimeException ex) {
-            throw translate(ex);
+            throw translate(nodeId, ex);
         }
     }
 
     public static BusinessException translate(StatusRuntimeException ex) {
+        return translate(null, ex);
+    }
+
+    public static BusinessException translate(String nodeId, StatusRuntimeException ex) {
         Status.Code code = ex.getStatus().getCode();
         String desc = ex.getStatus().getDescription();
         String msg = desc == null || desc.isBlank() ? ex.getMessage() : desc;
@@ -181,12 +185,14 @@ public class SandboxGateway {
             }
             return new BusinessException(ErrorCode.CONFLICT, msg);
         }
+        String nodePrefix = (nodeId == null || nodeId.isBlank()) ? "" : "Sandbox node '" + nodeId + "': ";
         return switch (code) {
             case NOT_FOUND -> new BusinessException(ErrorCode.NOT_FOUND, msg);
             case PERMISSION_DENIED -> new BusinessException(ErrorCode.FORBIDDEN, msg);
             case INVALID_ARGUMENT -> new BusinessException(ErrorCode.BAD_REQUEST, msg);
             case RESOURCE_EXHAUSTED -> new BusinessException(ErrorCode.RATE_LIMITED, msg);
-            default -> new BusinessException(ErrorCode.SANDBOX_ERROR, "Sandbox error: " + msg);
+            default -> new BusinessException(ErrorCode.SANDBOX_ERROR,
+                nodePrefix.isEmpty() ? "Sandbox error: " + msg : nodePrefix + msg);
         };
     }
 }
