@@ -250,15 +250,17 @@ public class EvaluatorService {
     }
 
     public void generateReport(UUID exerciseId, UUID userId) {
+        // Reclaim a RUNNING row abandoned by a crashed worker; a fresh RUNNING row stays owned by its worker.
         int claimed = jdbc.sql("""
             UPDATE evaluation_reports
             SET state = 'RUNNING', error_message = NULL, updated_at = now()
-            WHERE exercise_id = ? AND state = 'QUEUED'
+            WHERE exercise_id = ?
+              AND (state = 'QUEUED' OR (state = 'RUNNING' AND updated_at < now() - interval '10 minutes'))
             """)
             .param(exerciseId)
             .update();
         if (claimed == 0) {
-            LOG.debug("Skipping duplicate report generation for exercise {} (not QUEUED)", exerciseId);
+            LOG.debug("Skipping duplicate report generation for exercise {} (not QUEUED or stale RUNNING)", exerciseId);
             return;
         }
         sseHub.broadcast(exerciseId, "report_state", Map.of("state", "RUNNING"));

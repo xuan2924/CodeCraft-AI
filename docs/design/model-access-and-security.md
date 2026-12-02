@@ -35,6 +35,7 @@
 ## 用量账本
 
 - 每次调用尝试写 `llm_usage_logs`：用户、演练、模型配置引用、`scope`（`PERSONAL`/`PLATFORM`）、来源（Copilot、子代理、BTW、压缩、面试官、评测官、代理、连接测试）、模型、协议、输入/缓存/输出 token、耗时与状态。
+- 在目标模型解析前就失败的代理请求（限流、SSRF 拒绝、请求体超限、流式失败）仍写账本：协议记为 `UNKNOWN`，状态保留真实失败原因，token 记 0。
 - 供应商未返回 usage 时按 0 记录，不估算、不虚构费用；状态字段保留 `OK`、`ERROR`、`CANCELLED`、`LENGTH_LIMIT` 等真实结果。
 - 个人用量按用户与可选演练汇总；平台用量仅管理员可查，并按平台配置聚合。
 - 账本引用用户、演练与模型配置；用户删除时随用户删除（隐私优先），演练/配置删除时引用置空，保留历史统计。
@@ -46,7 +47,7 @@
 1. Java 为终端/命令签发令牌，载荷绑定 `userId`、`exerciseId`、`modelConfigId` 与过期时间，使用进程内密钥签名；重启后旧令牌失效。
 2. Go 在创建开发容器时启动 Unix Socket 代理桥，把容器内请求转发到 Java 的 `/internal/llm-proxy/**`；桥接器总是覆盖 `X-Proxy-Exercise-Id`，并用内部 RPC Key 计算 `X-Proxy-Bridge-Sig`，容器无法伪造其他演练绑定。
 3. Java 校验令牌签名与过期时间、令牌演练与桥接头一致，并确认演练仍为 `ACTIVE`；配置了 RPC Key 时还校验桥接签名（空 Key 的本地开发不提供这层演练绑定），任何一项失败返回 `FORBIDDEN`/`UNAUTHORIZED`。
-4. 上游地址重新经过 SSRF 固定 IP 校验；请求体有界；只透传必要的请求头；真实 Key 由 Java 注入。客户端断开时取消上游连接，已提交的流式响应不回退为新的 HTTP 错误。
+4. 上游地址重新经过 SSRF 固定 IP 校验；请求体有界；只透传必要的请求头；真实 Key 由 Java 注入。客户端断开通过流式写出失败探测：写失败后将响应流标记为断开并关闭上游连接；首字节等待没有异步断开监听，只受上游连接/读取超时约束，因此不承诺在首字节前立即取消。已提交的流式响应不回退为新的 HTTP 错误。
 5. 只向容器暴露代理地址、Unix Socket 与令牌；真实 Key 不进入容器环境、命令行、日志或 Input。
 
 代理调用同样受限流约束，并按 `PROXY` 来源记入个人用量；响应尾部只做有界 usage 嗅探，不保存完整提示或响应正文。
@@ -60,9 +61,5 @@
 
 ## 关键源码入口
 
-- 配置与解析：`backend/server/src/main/java/ai/codecraft/model/ModelConfigService.java`
-- 加密：`backend/server/src/main/java/ai/codecraft/model/SecretCipher.java`
-- SSRF 与固定连接：`backend/server/src/main/java/ai/codecraft/model/SsrfGuard.java`
-- 网关：`backend/server/src/main/java/ai/codecraft/model/ModelGateway.java`
-- 代理令牌与转发：`backend/server/src/main/java/ai/codecraft/model/ProxyTokenService.java`、`LlmProxyService.java`
-- Go 代理桥：`backend/sandbox/internal/runner/proxy_bridge.go`
+- 配置解析、加密、SSRF、网关、代理令牌与转发：`backend/server/src/main/java/ai/codecraft/model/`
+- Go 代理桥与容器生命周期：`backend/sandbox/internal/runner/`

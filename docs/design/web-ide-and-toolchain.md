@@ -70,7 +70,7 @@
 ## 关键源码入口
 
 - 路由与页面：`frontend/src/router.ts`、`frontend/src/views/`、`frontend/src/components/`
-- 请求与实时：`frontend/src/lib/api.ts`、`frontend/src/lib/sse.ts`
-- 状态：`frontend/src/stores/auth.ts`、`frontend/src/stores/workspace.ts`
-- 编辑与终端：`frontend/src/components/MonacoEditor.vue`、`frontend/src/components/TerminalPane.vue`
+- 请求与实时：`frontend/src/lib/`
+- 状态：`frontend/src/stores/`
+- 编辑与终端：`frontend/src/components/`
 - 脚本：`scripts/dev.mjs`、`scripts/build-runner.mjs`、`scripts/generate-proto.mjs`、`scripts/verify.mjs`

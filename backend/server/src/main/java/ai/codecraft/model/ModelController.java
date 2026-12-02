@@ -27,10 +27,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class ModelController {
     private final ModelConfigService configService;
     private final ModelGateway gateway;
+    private final ModelSaveProbeService saveProbeService;
 
-    public ModelController(ModelConfigService configService, ModelGateway gateway) {
+    public ModelController(
+        ModelConfigService configService,
+        ModelGateway gateway,
+        ModelSaveProbeService saveProbeService
+    ) {
         this.configService = configService;
         this.gateway = gateway;
+        this.saveProbeService = saveProbeService;
     }
 
     @GetMapping("/api/models")
@@ -40,9 +46,7 @@ public class ModelController {
 
     @PostMapping("/api/models")
     public ApiResponse<ModelSaveResult> createPersonal(@RequestBody ModelConfigRequest body, HttpServletRequest req) {
-        UserSession user = AuthInterceptor.current(req);
-        ModelConfigView saved = configService.createPersonal(user, body);
-        return ApiResponse.ok(probePersonalSave(user, saved));
+        return ApiResponse.ok(saveProbeService.createPersonal(AuthInterceptor.current(req), body));
     }
 
     @PutMapping("/api/models/{id}")
@@ -51,9 +55,7 @@ public class ModelController {
         @RequestBody ModelConfigRequest body,
         HttpServletRequest req
     ) {
-        UserSession user = AuthInterceptor.current(req);
-        ModelConfigView saved = configService.updatePersonal(user, id, body);
-        return ApiResponse.ok(probePersonalSave(user, saved));
+        return ApiResponse.ok(saveProbeService.updatePersonal(AuthInterceptor.current(req), id, body));
     }
 
     @DeleteMapping("/api/models/{id}")
@@ -89,10 +91,7 @@ public class ModelController {
         HttpServletRequest req
     ) {
         UserSession admin = AuthInterceptor.current(req);
-        String role = roleBinding.toUpperCase(Locale.ROOT);
-        ModelConfigView saved = configService.upsertPlatform(admin, role, body);
-        ModelTarget target = configService.resolvePlatformRole(role);
-        return ApiResponse.ok(new ModelSaveResult(saved, gateway.testConnection(admin.userId(), target)));
+        return ApiResponse.ok(saveProbeService.upsertPlatform(admin, roleBinding.toUpperCase(Locale.ROOT), body));
     }
 
     @PostMapping("/api/admin/models/{roleBinding}/test")
@@ -111,9 +110,4 @@ public class ModelController {
         return ApiResponse.ok(configService.platformUsageSummary(AuthInterceptor.current(req), modelConfigId));
     }
 
-    /** Save endpoints report connectivity synchronously so the client can surface a definitive result. */
-    private ModelSaveResult probePersonalSave(UserSession user, ModelConfigView saved) {
-        ModelTarget target = configService.resolvePersonal(user.userId(), saved.id());
-        return new ModelSaveResult(saved, gateway.testConnection(user.userId(), target));
-    }
 }

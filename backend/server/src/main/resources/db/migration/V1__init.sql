@@ -29,15 +29,10 @@ CREATE TABLE model_configs (
     thinking_budget_tokens integer,
     temperature double precision,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT chk_model_configs_scope_binding CHECK (
-        (scope = 'PERSONAL' AND owner_user_id IS NOT NULL AND role_binding IS NULL)
-        OR (scope = 'PLATFORM' AND owner_user_id IS NULL AND role_binding IS NOT NULL)
-    )
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_model_configs_owner ON model_configs(owner_user_id) WHERE owner_user_id IS NOT NULL;
 CREATE UNIQUE INDEX idx_model_configs_platform_role ON model_configs(role_binding) WHERE scope = 'PLATFORM' AND role_binding IS NOT NULL;
-CREATE UNIQUE INDEX idx_model_configs_personal_name ON model_configs(owner_user_id, lower(name)) WHERE scope = 'PERSONAL';
 
 CREATE TABLE user_skills (
     id uuid PRIMARY KEY,
@@ -47,9 +42,9 @@ CREATE TABLE user_skills (
     content text NOT NULL,
     enabled boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, name)
 );
-CREATE UNIQUE INDEX idx_user_skills_user_name_lower ON user_skills(user_id, lower(name));
 
 CREATE TABLE exercises (
     id uuid PRIMARY KEY,
@@ -69,7 +64,6 @@ CREATE TABLE exercises (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_exercises_user_created ON exercises(user_id, created_at DESC);
-CREATE INDEX idx_exercises_user_unfinished ON exercises(user_id, created_at DESC, id DESC) WHERE state <> 'ENDED';
 
 CREATE TABLE test_runs (
     id uuid PRIMARY KEY,
@@ -90,7 +84,6 @@ CREATE TABLE test_runs (
     finished_at timestamptz
 );
 CREATE INDEX idx_test_runs_exercise ON test_runs(exercise_id, started_at DESC);
-CREATE UNIQUE INDEX idx_test_runs_one_running ON test_runs(exercise_id) WHERE state = 'RUNNING';
 
 CREATE TABLE command_runs (
     id uuid PRIMARY KEY,
@@ -108,7 +101,6 @@ CREATE TABLE command_runs (
     finished_at timestamptz
 );
 CREATE INDEX idx_command_runs_exercise ON command_runs(exercise_id, started_at DESC);
-CREATE UNIQUE INDEX idx_command_runs_one_running ON command_runs(exercise_id) WHERE state = 'RUNNING';
 
 CREATE TABLE copilot_conversations (
     id uuid PRIMARY KEY,
@@ -135,9 +127,6 @@ CREATE TABLE copilot_tasks (
     finished_at timestamptz
 );
 CREATE INDEX idx_copilot_tasks_conv ON copilot_tasks(conversation_id, started_at DESC);
-CREATE UNIQUE INDEX idx_copilot_tasks_one_active_main
-    ON copilot_tasks(conversation_id)
-    WHERE kind = 'MAIN' AND state IN ('RUNNING', 'WAITING_APPROVAL');
 
 CREATE TABLE copilot_messages (
     id uuid PRIMARY KEY,
@@ -201,11 +190,9 @@ CREATE TABLE llm_usage_logs (
     id uuid PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     exercise_id uuid REFERENCES exercises(id) ON DELETE SET NULL,
-    model_config_id uuid REFERENCES model_configs(id) ON DELETE SET NULL,
-    scope text NOT NULL DEFAULT 'PERSONAL' CHECK (scope IN ('PERSONAL', 'PLATFORM')),
     source text NOT NULL CHECK (source IN ('COPILOT', 'SUBAGENT', 'BTW', 'COMPACTION', 'INTERVIEWER', 'EVALUATOR', 'PROXY', 'TEST')),
     model_id text NOT NULL,
-    protocol text NOT NULL CHECK (protocol IN ('OPENAI_CHAT', 'OPENAI_RESPONSES', 'ANTHROPIC')),
+    protocol text NOT NULL,
     input_tokens integer NOT NULL DEFAULT 0,
     cached_tokens integer NOT NULL DEFAULT 0,
     output_tokens integer NOT NULL DEFAULT 0,
@@ -213,6 +200,5 @@ CREATE TABLE llm_usage_logs (
     status text NOT NULL DEFAULT 'OK',
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_llm_usage_user ON llm_usage_logs(user_id, scope, created_at DESC);
+CREATE INDEX idx_llm_usage_user ON llm_usage_logs(user_id, created_at DESC);
 CREATE INDEX idx_llm_usage_exercise ON llm_usage_logs(exercise_id, created_at DESC) WHERE exercise_id IS NOT NULL;
-CREATE INDEX idx_llm_usage_scope ON llm_usage_logs(scope, model_config_id, created_at DESC);

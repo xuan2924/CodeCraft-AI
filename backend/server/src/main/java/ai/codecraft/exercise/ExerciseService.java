@@ -51,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -160,7 +161,9 @@ public class ExerciseService {
         }
         ProblemCatalog.ProblemDefinition def = problems.require(req.problemId().trim());
 
-        int maxUnfinished = properties != null ? properties.maxUnfinishedExercises() : 5;
+        int maxUnfinished = properties == null
+            ? AppProperties.Exercise.DEFAULT_MAX_UNFINISHED
+            : properties.maxUnfinishedExercises();
         if (store.countUnfinished(user.userId()) >= maxUnfinished) {
             throw new BusinessException(ErrorCode.CONFLICT,
                 "Maximum unfinished exercises limit reached (" + maxUnfinished + ")");
@@ -425,12 +428,16 @@ public class ExerciseService {
         UUID runId = UUID.randomUUID();
         String target = "CHALLENGE".equals(ex.stage()) ? "CHALLENGE" : "BASE";
         long rev = expectedRev > 0 ? expectedRev : ex.revision();
-        jdbc.sql("""
-            INSERT INTO test_runs (id, exercise_id, target, revision, state)
-            VALUES (?, ?, ?, ?, 'RUNNING')
-            """)
-            .params(runId, ex.id(), target, rev)
-            .update();
+        try {
+            jdbc.sql("""
+                INSERT INTO test_runs (id, exercise_id, target, revision, state)
+                VALUES (?, ?, ?, ?, 'RUNNING')
+                """)
+                .params(runId, ex.id(), target, rev)
+                .update();
+        } catch (DuplicateKeyException exDup) {
+            throw new BusinessException(ErrorCode.CONFLICT, "A test is already running");
+        }
         sseHub.broadcast(ex.id(), "test_started", Map.of("runId", runId, "target", target, "revision", rev));
 
         CompletableFuture<TestRunView> doneFuture = new CompletableFuture<>();
@@ -536,12 +543,16 @@ public class ExerciseService {
         }
         UUID runId = UUID.randomUUID();
         String cleanDir = dir == null ? "" : dir.trim();
-        jdbc.sql("""
-            INSERT INTO command_runs (id, exercise_id, source, command, directory, state, base_revision)
-            VALUES (?, ?, ?, ?, ?, 'RUNNING', ?)
-            """)
-            .params(runId, ex.id(), source, command, cleanDir, ex.revision())
-            .update();
+        try {
+            jdbc.sql("""
+                INSERT INTO command_runs (id, exercise_id, source, command, directory, state, base_revision)
+                VALUES (?, ?, ?, ?, ?, 'RUNNING', ?)
+                """)
+                .params(runId, ex.id(), source, command, cleanDir, ex.revision())
+                .update();
+        } catch (DuplicateKeyException exDup) {
+            throw new BusinessException(ErrorCode.CONFLICT, "A command is already running");
+        }
         sseHub.broadcast(ex.id(), "command_started", Map.of("runId", runId, "source", source, "command", command));
 
         String proxyToken = issueProxyTokenIfAvailable(ex);

@@ -547,7 +547,7 @@ public class LlmProxyService {
             configService.recordUsage(
                 claims.userId(), claims.exerciseId(), "PROXY", target, inTok, cachedTok, outTok, latencyMs, status);
         } catch (Exception ex) {
-            LOG.debug("Proxy usage log write skipped: {}", ex.getMessage());
+            LOG.warn("Proxy usage log write failed: {}", ex.getMessage());
         }
     }
 

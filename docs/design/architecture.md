@@ -68,5 +68,5 @@ Go 执行节点 (Docker SDK)
 - Go：`backend/sandbox/internal/`（`workspace`、`runner`、`server`）
 - 前端：`frontend/src/`（`views`、`components`、`lib`、`stores`、`router.ts`）
 - 跨端契约：`backend/proto/sandbox.proto`
-- 数据库基线：`backend/server/src/main/resources/db/migration/V1__init.sql`
+- 数据库基线迁移：`backend/server/src/main/resources/db/migration/`
 - 决策记录：`docs/adr/0001-copilot-application-owned-loop.md`、`docs/adr/0009-persistence-and-schema-boundaries.md`

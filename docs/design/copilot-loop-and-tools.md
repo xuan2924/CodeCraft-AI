@@ -76,8 +76,5 @@ Copilot 的循环由 Java 应用层自管，LangChain4j 只承担模型协议适
 
 ## 关键源码入口
 
-- Loop 与恢复：`backend/server/src/main/java/ai/codecraft/copilot/CopilotAgentLoop.java`
-- 工具与审批：`backend/server/src/main/java/ai/codecraft/copilot/CopilotTools.java`
-- 持久化：`backend/server/src/main/java/ai/codecraft/copilot/CopilotStore.java`
-- HTTP 入口：`backend/server/src/main/java/ai/codecraft/copilot/CopilotController.java`
+- Copilot 循环、工具、审批、持久化与 HTTP 入口：`backend/server/src/main/java/ai/codecraft/copilot/`
 - 系统提示：`backend/server/src/main/resources/prompts/copilot/system.txt`

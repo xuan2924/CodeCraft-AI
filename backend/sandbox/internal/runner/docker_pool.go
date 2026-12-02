@@ -89,10 +89,12 @@ func (mc *managedContainer) releaseSlot(p *DockerPool) {
 }
 
 // containerCreation dedupes concurrent container creation for the same exercise+kind.
+// waiters is test-observable bookkeeping so races can be driven deterministically.
 type containerCreation struct {
-	done chan struct{}
-	mc   *managedContainer
-	err  error
+	done    chan struct{}
+	mc      *managedContainer
+	err     error
+	waiters int
 }
 
 func creationKey(kind, exerciseID string) string {
@@ -463,6 +465,7 @@ func (p *DockerPool) ensureContainer(
 		return mc, nil
 	}
 	if pending := p.creating[key]; pending != nil {
+		pending.waiters++
 		p.mu.Unlock()
 		select {
 		case <-pending.done:
@@ -482,19 +485,25 @@ func (p *DockerPool) ensureContainer(
 
 	p.mu.Lock()
 	delete(p.creating, key)
-	pending.mc, pending.err = mc, err
+	discard := err == nil && mc != nil && p.closed
+	if discard {
+		// Publish the close failure before waking waiters so none receives a container that is being destroyed.
+		pending.mc, pending.err = nil, fmt.Errorf("docker pool is closed")
+	} else {
+		pending.mc, pending.err = mc, err
+	}
 	close(pending.done)
-	if err == nil && mc != nil {
-		if p.closed {
-			p.mu.Unlock()
-			if rmErr := p.destroyContainer(context.Background(), mc); rmErr != nil {
-				log.Printf("discard container created during close: %v", rmErr)
-			}
-			return nil, fmt.Errorf("docker pool is closed")
-		}
+	if err == nil && mc != nil && !discard {
 		p.pool(kind)[exerciseID] = mc
 	}
 	p.mu.Unlock()
+
+	if discard {
+		if rmErr := p.destroyContainer(context.Background(), mc); rmErr != nil {
+			log.Printf("discard container created during close: %v", rmErr)
+		}
+		return nil, fmt.Errorf("docker pool is closed")
+	}
 	return mc, err
 }
 
