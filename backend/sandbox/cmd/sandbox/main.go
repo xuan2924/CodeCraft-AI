@@ -43,7 +43,19 @@ func main() {
 		DevImage:        devImage,
 		InternalNetwork: internalNet,
 		JavaInternalURL: javaInternalURL,
+		RpcKey:          rpcKey,
 		MaxContainers:   maxContainers,
+		LookupRuntime: func(problemID string) (runner.RuntimeLimits, bool) {
+			spec, ok := wsMgr.Problem(problemID)
+			if !ok {
+				return runner.RuntimeLimits{}, false
+			}
+			return runner.RuntimeLimits{
+				CPUs:      spec.Runtime.CPUs,
+				MemoryMiB: int64(spec.Runtime.MemoryMiB),
+				PIDs:      int64(spec.Runtime.PIDs),
+			}, true
+		},
 	})
 	if err != nil {
 		log.Fatalf("init docker pool: %v", err)

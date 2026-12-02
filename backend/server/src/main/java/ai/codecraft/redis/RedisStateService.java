@@ -2,6 +2,7 @@ package ai.codecraft.redis;
 
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -9,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.ReadOffset;
@@ -107,9 +109,16 @@ public class RedisStateService {
         """, List.class);
 
     private final StringRedisTemplate redis;
+    private final Clock clock;
+
+    @Autowired
+    public RedisStateService(StringRedisTemplate redis, Clock clock) {
+        this.redis = redis;
+        this.clock = clock;
+    }
 
     public RedisStateService(StringRedisTemplate redis) {
-        this.redis = redis;
+        this(redis, Clock.systemUTC());
     }
 
     public record ControlLease(String status, String token, long generation) {}
@@ -197,7 +206,7 @@ public class RedisStateService {
         Long allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
             String.valueOf(capacity),
             String.valueOf(refillPerSecond),
-            String.valueOf(System.currentTimeMillis()),
+            String.valueOf(clock.millis()),
             "1",
             String.valueOf(ttlSec));
         if (allowed == null || allowed == 0L) {
