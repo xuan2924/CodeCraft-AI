@@ -128,10 +128,10 @@ class AdminAuthzAndOriginBoundaryTest {
         when(authService.authenticate("admin-token")).thenReturn(Optional.of(adminUser));
 
         ModelTarget target = new ModelTarget(
-            UUID.randomUUID(), null, "Platform", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+            UUID.randomUUID(), null, "PLATFORM", "Platform", "CUSTOM", ModelProtocol.OPENAI_CHAT,
             "https://api.example.com/v1", "gpt-4o", "sk-secret", 128000, 4096, false, null, null, null
         );
-        when(configService.resolvePlatformRole("INTERVIEWER", adminUser.userId())).thenReturn(target);
+        when(configService.resolvePlatformRole("INTERVIEWER")).thenReturn(target);
         when(gateway.testConnection(adminUser.userId(), target))
             .thenReturn(new TestConnectionResult(true, 42L, "gpt-4o", "ok", null));
 
