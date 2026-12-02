@@ -1,5 +1,0 @@
-{"call":1,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":2091,"input":1530,"output":56,"total":1586,"elapsedMs":559}
-{"call":2,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":2971,"input":2297,"output":44,"total":2341,"elapsedMs":750}
-{"call":3,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":3238,"input":2569,"output":46,"total":2615,"elapsedMs":631}
-{"call":4,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":3529,"input":2869,"output":127,"total":2996,"elapsedMs":752}
-{"call":5,"plannerTools":13,"wireTools":["read","edit","write","read_evidence"],"localBaselineInput":3695,"input":3023,"output":137,"total":3160,"elapsedMs":1330}

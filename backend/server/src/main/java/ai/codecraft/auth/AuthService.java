@@ -42,7 +42,9 @@ public class AuthService {
         }
         String username = properties.bootstrapAdminUsername();
         String password = properties.bootstrapAdminPassword();
-        if (username == null || username.isBlank() || password == null || password.length() < 8) {
+        if (username == null || username.isBlank()
+                || password == null || password.isBlank()
+                || password.length() < 8 || password.length() > 128) {
             LOG.warn("Database has no users and bootstrap admin credentials are missing");
             return;
         }

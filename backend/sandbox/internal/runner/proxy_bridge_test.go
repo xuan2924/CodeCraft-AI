@@ -290,3 +290,150 @@ func TestDevContainerProxyRelayForwardsHTTPToUDS(t *testing.T) {
 		t.Fatalf("unexpected upstream headers/path: path=%q ex=%q sig=%q", gotPath, gotExID, gotSig)
 	}
 }
+
+func TestProxyBridgeClientDisconnectCancelsUpstreamTTFBAndStream(t *testing.T) {
+	ttfbCanceled := make(chan struct{}, 1)
+	streamFirstSent := make(chan struct{}, 1)
+	streamCanceled := make(chan struct{}, 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/llm-proxy/ttfb":
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+				ttfbCanceled <- struct{}{}
+			case <-time.After(5 * time.Second):
+			}
+		case "/internal/llm-proxy/stream":
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("data: chunk1\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			streamFirstSent <- struct{}{}
+			select {
+			case <-r.Context().Done():
+				streamCanceled <- struct{}{}
+			case <-time.After(5 * time.Second):
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
+	bridge, err := StartProxyBridge(sockPath, upstream.URL, testExerciseA, testRPCKey)
+	if err != nil {
+		t.Fatalf("start bridge: %v", err)
+	}
+	defer bridge.Close()
+
+	cli := udsClient(sockPath)
+
+	// 1. Client cancels during TTFB wait before headers arrive.
+	ttfbCtx, cancelTTFB := context.WithCancel(context.Background())
+	reqTTFB, err := http.NewRequestWithContext(ttfbCtx, http.MethodPost, "http://localhost/ttfb", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("new ttfb req: %v", err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		resp, reqErr := cli.Do(reqTTFB)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		errCh <- reqErr
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancelTTFB()
+	select {
+	case <-ttfbCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("upstream request was not canceled on client TTFB disconnect")
+	}
+	<-errCh
+
+	// 2. Client reads first chunk and closes body mid-stream.
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	reqStream, err := http.NewRequestWithContext(streamCtx, http.MethodPost, "http://localhost/stream", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("new stream req: %v", err)
+	}
+	resp, err := cli.Do(reqStream)
+	if err != nil {
+		t.Fatalf("do stream req: %v", err)
+	}
+	select {
+	case <-streamFirstSent:
+	case <-time.After(2 * time.Second):
+		_ = resp.Body.Close()
+		cancelStream()
+		t.Fatalf("upstream did not send first stream chunk")
+	}
+	buf := make([]byte, 64)
+	if _, err := resp.Body.Read(buf); err != nil {
+		_ = resp.Body.Close()
+		cancelStream()
+		t.Fatalf("read first chunk: %v", err)
+	}
+	cancelStream()
+	_ = resp.Body.Close()
+	select {
+	case <-streamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("upstream stream was not canceled on client mid-stream disconnect")
+	}
+}
+
+func TestProxyBridgeStripsHopByHopHeadersAndContextShutdown(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "req-123")
+		w.Header().Add("Connection", "X-Custom-Hop")
+		w.Header().Set("X-Custom-Hop", "should-be-stripped")
+		w.Header().Set("Keep-Alive", "timeout=5")
+		w.Header().Set("Proxy-Authenticate", "Basic")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
+	bridge, err := StartProxyBridgeWithContext(ctx, sockPath, upstream.URL, testExerciseA, testRPCKey)
+	if err != nil {
+		t.Fatalf("start bridge with context: %v", err)
+	}
+	defer bridge.Close()
+
+	resp, err := udsClient(sockPath).Get("http://localhost/v1/models")
+	if err != nil {
+		t.Fatalf("get models: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.Header.Get("X-Request-Id") != "req-123" {
+		t.Fatalf("expected X-Request-Id preserved, got %q", resp.Header.Get("X-Request-Id"))
+	}
+	for _, h := range []string{"X-Custom-Hop", "Keep-Alive", "Proxy-Authenticate"} {
+		if v := resp.Header.Get(h); v != "" {
+			t.Fatalf("expected hop-by-hop header %s stripped, got %q", h, v)
+		}
+	}
+
+	cancel()
+	select {
+	case <-bridge.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatalf("bridge.Done() did not close after context cancellation")
+	}
+	if _, statErr := os.Stat(sockPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected socket file %s removed on shutdown, got err=%v", sockPath, statErr)
+	}
+}

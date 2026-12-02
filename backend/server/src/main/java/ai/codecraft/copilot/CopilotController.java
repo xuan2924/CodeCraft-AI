@@ -40,11 +40,12 @@ public class CopilotController {
     @PostMapping("/conversations")
     public ApiResponse<ConversationView> createConversation(
         @PathVariable UUID exerciseId,
+        @RequestHeader(value = ExerciseController.CONTROL_HEADER, required = false) String controlToken,
         @RequestBody(required = false) CreateConversationRequest body,
         HttpServletRequest req
     ) {
         return ApiResponse.ok(agent.createConversation(
-            AuthInterceptor.current(req), exerciseId, body == null ? null : body.title()));
+            AuthInterceptor.current(req), exerciseId, controlToken, body == null ? null : body.title()));
     }
 
     @GetMapping("/conversations/{convId}")
@@ -130,9 +131,10 @@ public class CopilotController {
     public ApiResponse<BtwMessageView> btw(
         @PathVariable UUID exerciseId,
         @PathVariable UUID convId,
+        @RequestHeader(value = ExerciseController.CONTROL_HEADER, required = false) String controlToken,
         @RequestBody SendPromptRequest body,
         HttpServletRequest req
     ) {
-        return ApiResponse.ok(agent.askBtw(AuthInterceptor.current(req), exerciseId, convId, body.prompt()));
+        return ApiResponse.ok(agent.askBtw(AuthInterceptor.current(req), exerciseId, convId, controlToken, body.prompt()));
     }
 }

@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: v3-refactor-2026
 ---
 
 # ADR-0003：首期信任共享系统时钟，不建设专项时钟跳变保护
+
+> 本文决策已被 v3 架构取代，仅用于理解旧版取舍。
+
 
 ## 背景
 

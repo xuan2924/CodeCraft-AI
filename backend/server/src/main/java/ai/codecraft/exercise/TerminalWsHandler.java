@@ -4,6 +4,7 @@ import ai.codecraft.auth.AuthInterceptor;
 import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.auth.AuthService;
 import ai.codecraft.exercise.ExerciseDtos.ExerciseView;
+import ai.codecraft.redis.ControlBus;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
 import ai.codecraft.sandbox.v1.TerminalClientFrame;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -36,19 +38,31 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 @Component
 public class TerminalWsHandler extends TextWebSocketHandler {
     private static final Logger LOG = LoggerFactory.getLogger(TerminalWsHandler.class);
+    private static final CloseStatus CLOSE_CONTROL_TAKEN =
+        new CloseStatus(4001, "Control taken over by another tab");
+    private static final CloseStatus CLOSE_EXERCISE_ENDED =
+        new CloseStatus(4002, "Exercise ended");
+
+    private record ActiveSession(
+        WebSocketSession ws,
+        UUID exerciseId,
+        long fenceEpoch,
+        StreamObserver<TerminalClientFrame> reqStream
+    ) {}
 
     private final AuthService authService;
     private final ExerciseService exerciseService;
     private final SandboxGateway sandbox;
     private final SseHub sseHub;
     private final ObjectMapper mapper;
-    private final ConcurrentHashMap<String, StreamObserver<TerminalClientFrame>> activeStreams = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ActiveSession> activeSessions = new ConcurrentHashMap<>();
 
     public TerminalWsHandler(
         AuthService authService,
         ExerciseService exerciseService,
         SandboxGateway sandbox,
         SseHub sseHub,
+        ControlBus controlBus,
         ObjectMapper mapper
     ) {
         this.authService = authService;
@@ -56,6 +70,7 @@ public class TerminalWsHandler extends TextWebSocketHandler {
         this.sandbox = sandbox;
         this.sseHub = sseHub;
         this.mapper = mapper;
+        controlBus.addListener(this::onControlCommand);
     }
 
     @Override
@@ -117,7 +132,7 @@ public class TerminalWsHandler extends TextWebSocketHandler {
                     }
                 });
 
-            activeStreams.put(ws.getId(), reqStream);
+            activeSessions.put(ws.getId(), new ActiveSession(ws, exerciseId, fence, reqStream));
             reqStream.onNext(TerminalClientFrame.newBuilder()
                 .setOpen(TerminalOpen.newBuilder()
                     .setExerciseId(exerciseId.toString())
@@ -136,10 +151,11 @@ public class TerminalWsHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession ws, TextMessage message) {
-        StreamObserver<TerminalClientFrame> reqStream = activeStreams.get(ws.getId());
-        if (reqStream == null) {
+        ActiveSession session = activeSessions.get(ws.getId());
+        if (session == null) {
             return;
         }
+        StreamObserver<TerminalClientFrame> reqStream = session.reqStream();
         try {
             JsonNode node = mapper.readTree(message.getPayload());
             String type = node.path("type").asText("");
@@ -169,13 +185,66 @@ public class TerminalWsHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession ws, CloseStatus status) {
-        StreamObserver<TerminalClientFrame> reqStream = activeStreams.remove(ws.getId());
-        if (reqStream != null) {
-            try {
-                reqStream.onCompleted();
-            } catch (Exception ignored) {
-                // ignore
+        ActiveSession session = activeSessions.remove(ws.getId());
+        if (session != null) {
+            completeStreamQuietly(session.reqStream());
+        }
+    }
+
+    private void onControlCommand(UUID exerciseId, JsonNode node) {
+        if (exerciseId == null || node == null) {
+            return;
+        }
+        String action = node.path("action").asText("");
+        if ("CONTROL_TAKEN".equals(action)) {
+            long generation = node.path("generation").asLong(0L);
+            kickMatching(
+                exerciseId,
+                s -> generation <= 0 || s.fenceEpoch() < generation,
+                "CONTROL_TAKEN",
+                "控制权已被其他标签页接管，终端连接已断开；请先接管控制权后点击重连终端。",
+                CLOSE_CONTROL_TAKEN
+            );
+        } else if ("EXERCISE_ENDED".equals(action)) {
+            kickMatching(
+                exerciseId,
+                s -> true,
+                "EXERCISE_ENDED",
+                "演练已结束，终端连接已断开。",
+                CLOSE_EXERCISE_ENDED
+            );
+        }
+    }
+
+    private void kickMatching(
+        UUID exerciseId,
+        Predicate<ActiveSession> predicate,
+        String reason,
+        String message,
+        CloseStatus closeStatus
+    ) {
+        for (ActiveSession session : List.copyOf(activeSessions.values())) {
+            if (!exerciseId.equals(session.exerciseId()) || !predicate.test(session)) {
+                continue;
             }
+            if (!activeSessions.remove(session.ws().getId(), session)) {
+                continue;
+            }
+            try {
+                sendJson(session.ws(), Map.of("type", "kicked", "reason", reason, "message", message));
+            } catch (Exception ignored) {
+                // ignore send failure on closing socket
+            }
+            closeQuietly(session.ws(), closeStatus);
+            completeStreamQuietly(session.reqStream());
+        }
+    }
+
+    private static void completeStreamQuietly(StreamObserver<TerminalClientFrame> reqStream) {
+        try {
+            reqStream.onCompleted();
+        } catch (Exception ignored) {
+            // ignore
         }
     }
 

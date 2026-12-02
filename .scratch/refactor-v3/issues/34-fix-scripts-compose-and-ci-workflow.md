@@ -15,6 +15,11 @@
 - [ ] `scripts/verify.mjs` 对 `indexHtml.match` 改为 fail-closed，补充 `runner/*.java` 编译检查与修正步骤标题
 - [ ] 更新 `.github/workflows/tracer.yml`（或其他 CI 配置）不再引用已删的 `generate-proto.sh`、`test-tracer.mjs` 与不存在的 `verify.mjs --all`
 - [ ] `node scripts/verify.mjs --quick --build` 通过且无 `DEP0190` 警告
+- [ ] 在 quick lane 之前运行 `node scripts/verify.mjs --docs`；该入口只使用 Node 内置模块，不依赖 Java/Go/npm/Docker，红基线也能通过
+- [ ] CI 对 `docs/**/*.md` 变更不再完全跳过：至少运行 `--docs` lane
+- [ ] 保留 `--docs` 入口，不新增第 5 个顶层脚本（`scripts/*.mjs` 仍为 4 个）
+
+**Docs impact:** CURRENT update: `AGENTS.md`、`README.md`、`docs/agents/*`、`scripts/verify.mjs`
 
 ## References
 - `compose.yaml:3,7,20-22,34-36`

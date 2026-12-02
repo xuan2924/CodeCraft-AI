@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import AppHeader from '@/components/AppHeader.vue';
-import { exerciseApi } from '@/lib/api';
+import { ApiError, exerciseApi } from '@/lib/api';
 
 const router = useRouter();
 const queryClient = useQueryClient();
@@ -32,8 +32,22 @@ const createMutation = useMutation({
 });
 
 const deleteMutation = useMutation({
-  mutationFn: (id: string) => exerciseApi.remove(id),
-  onSuccess: () => queryClient.invalidateQueries({ queryKey: ['exercises'] }),
+  mutationFn: async (id: string) => {
+    const stored = sessionStorage.getItem(`cc_ctrl_${id}`);
+    const lease = await exerciseApi.acquireControl(id, stored);
+    if (lease.status !== 'ACQUIRED' || !lease.token) {
+      throw new ApiError(409, 'STALE_CONTROL', '该演练正在其他标签页控制中，请先关闭或接管后再删除');
+    }
+    await exerciseApi.remove(id, lease.token);
+    sessionStorage.removeItem(`cc_ctrl_${id}`);
+  },
+  onSuccess: () => {
+    errMsg.value = '';
+    return queryClient.invalidateQueries({ queryKey: ['exercises'] });
+  },
+  onError: (err) => {
+    errMsg.value = err instanceof Error ? err.message : '删除演练失败';
+  },
 });
 
 function diffClass(d: string) {

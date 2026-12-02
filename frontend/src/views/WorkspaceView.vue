@@ -143,126 +143,173 @@ onBeforeUnmount(() => {
   sseSub?.close();
 });
 
-async function handleStart() {
+async function runWrite<T>(fallback: string, fn: () => Promise<T>): Promise<T | undefined> {
   actionError.value = '';
   try {
-    const updated = await exerciseApi.start(exerciseId.value, store.controlToken);
-    if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated };
+    return await fn();
   } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '启动失败';
+    actionError.value = store.handleWriteError(err, fallback);
+    return undefined;
   }
 }
 
-async function handleAdvanceChallenge() {
+async function handleTakeover() {
   actionError.value = '';
   try {
+    await store.takeoverControl();
+  } catch (err) {
+    actionError.value = err instanceof Error ? err.message : '接管控制权失败';
+  }
+}
+
+async function handleStart() {
+  await runWrite('启动失败', async () => {
+    const updated = await exerciseApi.start(exerciseId.value, store.controlToken);
+    if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated };
+  });
+}
+
+async function handleAdvanceChallenge() {
+  await runWrite('进入 Challenge 失败', async () => {
     await exerciseApi.advanceChallenge(exerciseId.value, store.controlToken);
     await loadAll();
-  } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '进入 Challenge 失败';
-  }
+  });
 }
 
 async function handleEnd() {
   actionError.value = '';
-  try {
-    await store.ensureSaved();
+  const saved = await store.ensureSaved();
+  if (!saved) return;
+  await runWrite('结束演练失败', async () => {
     const updated = await exerciseApi.end(exerciseId.value, store.controlToken);
     if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated, reportState: 'QUEUED' };
     bottomTab.value = 'report';
-  } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '结束演练失败';
-  }
+  });
 }
 
 async function handleRunTests() {
   actionError.value = '';
   const saved = await store.ensureSaved();
   if (!saved) return;
-  try {
+  await runWrite('运行测试失败', async () => {
     bottomTab.value = 'tests';
     await exerciseApi.runTest(exerciseId.value, store.controlToken, store.snapshot?.files.revision ?? 0);
-  } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '运行测试失败';
-  }
+  });
 }
 
 async function handleSelectConversation(convId: string) {
-  store.activeConversationId = convId;
-  store.copilotDetail = await copilotApi.detail(exerciseId.value, convId);
+  await runWrite('切换会话失败', async () => {
+    store.activeConversationId = convId;
+    store.copilotDetail = await copilotApi.detail(exerciseId.value, convId);
+  });
 }
 
 async function handleNewConversation() {
-  const c = await copilotApi.createConversation(exerciseId.value, `Chat ${conversations.value.length + 1}`);
-  conversations.value = [...conversations.value, c];
-  await handleSelectConversation(c.id);
+  await runWrite('新建会话失败', async () => {
+    const c = await copilotApi.createConversation(
+      exerciseId.value,
+      store.controlToken,
+      `Chat ${conversations.value.length + 1}`,
+    );
+    conversations.value = [...conversations.value, c];
+    await handleSelectConversation(c.id);
+  });
 }
 
 async function handleCopilotSend(prompt: string) {
   actionError.value = '';
   const saved = await store.ensureSaved();
   if (!saved || !store.activeConversationId) return;
-  try {
-    await copilotApi.send(exerciseId.value, store.activeConversationId, store.controlToken, prompt);
-  } catch (err) {
-    actionError.value = err instanceof Error ? err.message : 'Copilot 发送失败';
-  }
+  const convId = store.activeConversationId;
+  await runWrite('Copilot 发送失败', () =>
+    copilotApi.send(exerciseId.value, convId, store.controlToken, prompt),
+  );
 }
 
 async function handleCopilotSteer(prompt: string) {
   if (!store.activeConversationId) return;
-  await copilotApi.steer(exerciseId.value, store.activeConversationId, store.controlToken, prompt);
+  const convId = store.activeConversationId;
+  await runWrite('Copilot 转向失败', () =>
+    copilotApi.steer(exerciseId.value, convId, store.controlToken, prompt),
+  );
 }
 
 async function handleCopilotFollowup(prompt: string) {
   if (!store.activeConversationId) return;
-  await copilotApi.addFollowup(exerciseId.value, store.activeConversationId, store.controlToken, prompt);
+  const convId = store.activeConversationId;
+  await runWrite('添加跟进失败', () =>
+    copilotApi.addFollowup(exerciseId.value, convId, store.controlToken, prompt),
+  );
 }
 
 async function handleCancelFollowup(fid: string) {
   if (!store.activeConversationId) return;
-  await copilotApi.cancelFollowup(exerciseId.value, store.activeConversationId, fid, store.controlToken);
+  const convId = store.activeConversationId;
+  await runWrite('取消跟进失败', () =>
+    copilotApi.cancelFollowup(exerciseId.value, convId, fid, store.controlToken),
+  );
 }
 
 async function handleCopilotStop() {
   if (!store.activeConversationId) return;
-  await copilotApi.stop(exerciseId.value, store.activeConversationId, store.controlToken);
+  const convId = store.activeConversationId;
+  await runWrite('停止 Copilot 失败', () =>
+    copilotApi.stop(exerciseId.value, convId, store.controlToken),
+  );
 }
 
 async function handleApproval(approvalId: string, approved: boolean) {
-  await copilotApi.decideApproval(exerciseId.value, store.controlToken, approvalId, approved);
-  store.pendingApproval = null;
+  await runWrite('提交审批失败', async () => {
+    await copilotApi.decideApproval(exerciseId.value, store.controlToken, approvalId, approved);
+    store.pendingApproval = null;
+  });
 }
 
 async function handleAskBtw(prompt: string) {
   if (!store.activeConversationId) return;
-  await copilotApi.askBtw(exerciseId.value, store.activeConversationId, prompt);
+  const convId = store.activeConversationId;
+  await runWrite('BTW 提问失败', () =>
+    copilotApi.askBtw(exerciseId.value, convId, store.controlToken, prompt),
+  );
 }
 
 async function handleAskInterviewer(prompt: string) {
-  await aiApi.askInterviewer(exerciseId.value, interviewerMode.value, prompt, hintLevel.value);
+  await runWrite('面试官提问失败', () =>
+    aiApi.askInterviewer(exerciseId.value, store.controlToken, interviewerMode.value, prompt, hintLevel.value),
+  );
 }
 
 async function handleSettingsChange(selectedModelId: string | null, approvalMode: 'AUTO' | 'ASK') {
-  const updated = await exerciseApi.updateSettings(exerciseId.value, { selectedModelId, approvalMode });
-  if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated };
+  await runWrite('更新设置失败', async () => {
+    const updated = await exerciseApi.updateSettings(exerciseId.value, store.controlToken, {
+      selectedModelId,
+      approvalMode,
+    });
+    if (store.snapshot) store.snapshot = { ...store.snapshot, exercise: updated };
+  });
 }
 
 async function toggleHistory() {
   showHistory.value = !showHistory.value;
   if (showHistory.value) {
-    historyData.value = await exerciseApi.history(exerciseId.value);
+    await runWrite('加载历史失败', async () => {
+      historyData.value = await exerciseApi.history(exerciseId.value);
+    });
   }
 }
 
 async function handleRestore(commitHash: string) {
-  await exerciseApi.restore(exerciseId.value, store.controlToken, store.snapshot?.files.revision ?? 0, commitHash);
-  await loadAll();
-  if (store.openFilePath) await store.openFile(store.openFilePath);
+  await runWrite('回滚失败', async () => {
+    await exerciseApi.restore(exerciseId.value, store.controlToken, store.snapshot?.files.revision ?? 0, commitHash);
+    await loadAll();
+    if (store.openFilePath) await store.openFile(store.openFilePath);
+  });
 }
 
 async function handleRetryReport() {
-  store.report = await aiApi.retryReport(exerciseId.value);
+  await runWrite('重新生成报告失败', async () => {
+    store.report = await aiApi.retryReport(exerciseId.value, store.controlToken);
+  });
 }
 </script>
 
@@ -272,16 +319,21 @@ async function handleRetryReport() {
 
     <!-- Multi-tab Control Takeover Banner -->
     <div
-      v-if="store.controlStatus !== 'ACQUIRED' && store.snapshot?.exercise.state !== 'ENDED'"
+      v-if="store.controlStatus !== 'ACQUIRED'"
       class="flex items-center justify-between border-b border-amber-500/40 bg-amber-950/50 px-4 py-1.5 text-xs text-amber-200"
     >
       <div class="flex items-center gap-2">
         <AlertTriangle class="h-4 w-4 text-amber-400" />
-        <span>当前演练控制权被其他标签页持有（代次 #{{ store.controlGeneration }}），当前页处于只读浏览模式。</span>
+        <span v-if="store.controlStatus === 'STALE'">
+          当前标签页控制权已过期（已被其他标签页接管，代次 #{{ store.controlGeneration }}），写操作已暂停，请点击「接管控制权」恢复。
+        </span>
+        <span v-else>
+          当前演练控制权被其他标签页持有（代次 #{{ store.controlGeneration }}），当前页处于只读浏览模式。
+        </span>
       </div>
       <button
         class="rounded-md bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400"
-        @click="store.takeoverControl"
+        @click="handleTakeover"
       >
         接管控制权
       </button>
@@ -552,7 +604,8 @@ async function handleRetryReport() {
                 <span>{{ store.snapshot.exercise.state === 'ENDED' ? `报告状态：${store.snapshot.reportState ?? '等待生成'}` : '结束演练后将通过 Redis Streams 异步生成 Markdown 评测报告' }}</span>
                 <button
                   v-if="store.snapshot.exercise.state === 'ENDED'"
-                  class="flex items-center gap-1 rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800"
+                  :disabled="store.controlStatus !== 'ACQUIRED'"
+                  class="flex items-center gap-1 rounded border border-slate-700 px-3 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
                   @click="handleRetryReport"
                 >
                   <RefreshCw class="h-3.5 w-3.5" /> 重新生成报告
@@ -609,14 +662,16 @@ async function handleRetryReport() {
                 </option>
               </select>
               <button
-                class="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:bg-slate-800"
+                :disabled="store.controlStatus !== 'ACQUIRED'"
+                class="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
                 @click="handleNewConversation"
               >
                 + 新会话
               </button>
               <select
                 :value="store.snapshot.exercise.selectedModelId ?? ''"
-                class="max-w-[130px] rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200"
+                :disabled="store.controlStatus !== 'ACQUIRED'"
+                class="max-w-[130px] rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 disabled:opacity-40"
                 @change="(e) => handleSettingsChange((e.target as HTMLSelectElement).value || null, store.snapshot!.exercise.approvalMode)"
               >
                 <option value="">
@@ -632,7 +687,8 @@ async function handleRetryReport() {
               </select>
               <select
                 :value="store.snapshot.exercise.approvalMode"
-                class="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200"
+                :disabled="store.controlStatus !== 'ACQUIRED'"
+                class="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 disabled:opacity-40"
                 @change="(e) => handleSettingsChange(store.snapshot!.exercise.selectedModelId, (e.target as HTMLSelectElement).value as 'AUTO' | 'ASK')"
               >
                 <option value="AUTO">
@@ -673,6 +729,7 @@ async function handleRetryReport() {
               :items="btwChatItems"
               :streaming-text="store.btwStreamText"
               :streaming-thinking="store.btwStreamThinking"
+              :disabled="store.controlStatus !== 'ACQUIRED'"
               placeholder="并行旁路提问（只读，不打断也不污染主会话上下文）..."
               @send="handleAskBtw"
             />
@@ -683,8 +740,16 @@ async function handleRetryReport() {
             class="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             <div class="flex shrink-0 items-center gap-2 border-b border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-[11px]">
+              <label
+                for="interviewer-mode-select"
+                class="sr-only"
+              >
+                面试官模式
+              </label>
               <select
+                id="interviewer-mode-select"
                 v-model="interviewerMode"
+                aria-label="面试官模式"
                 class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
               >
                 <option value="CLARIFY">
@@ -697,9 +762,18 @@ async function handleRetryReport() {
                   技术追问 (DEFENSE)
                 </option>
               </select>
+              <label
+                v-if="interviewerMode === 'HINT'"
+                for="interviewer-hint-level-select"
+                class="sr-only"
+              >
+                提示等级
+              </label>
               <select
                 v-if="interviewerMode === 'HINT'"
+                id="interviewer-hint-level-select"
                 v-model.number="hintLevel"
+                aria-label="提示等级"
                 class="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-200"
               >
                 <option :value="1">
@@ -717,6 +791,7 @@ async function handleRetryReport() {
               <ChatThread
                 :items="interviewerChatItems"
                 :streaming-text="store.interviewerStreamText"
+                :disabled="store.controlStatus !== 'ACQUIRED'"
                 placeholder="向平台 AI 面试官提问..."
                 @send="handleAskInterviewer"
               />
