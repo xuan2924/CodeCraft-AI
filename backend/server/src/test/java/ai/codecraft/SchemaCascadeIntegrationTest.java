@@ -31,6 +31,8 @@ import ai.codecraft.skill.SkillService.SkillRequest;
 import ai.codecraft.skill.SkillService.SkillView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -47,6 +49,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
@@ -68,6 +72,7 @@ class SchemaCascadeIntegrationTest {
     private static final String TEST_USER = "codecraft";
     private static final String TEST_PASS = "codecraft";
     private static final String TEST_DB = "codecraft_test";
+    private static final Pattern CONTAINER_ID = Pattern.compile("(?m)^([0-9a-f]{64})\\s*$");
 
     private static String containerId;
     private static DriverManagerDataSource dataSource;
@@ -82,14 +87,14 @@ class SchemaCascadeIntegrationTest {
             jdbcUrl = configuredUrl;
         } else {
             Assumptions.assumeTrue(isDockerAvailable(), "Docker is not available for PostgreSQL integration test");
-            containerId = runCmd(List.of(
+            containerId = extractContainerId(runCmd(List.of(
                 "docker", "run", "-d", "--rm",
                 "-p", "127.0.0.1::5432",
                 "-e", "POSTGRES_USER=" + TEST_USER,
                 "-e", "POSTGRES_PASSWORD=" + TEST_PASS,
                 "-e", "POSTGRES_DB=" + TEST_DB,
                 "postgres:17"
-            )).trim();
+            ), 300));
             Runtime.getRuntime().addShutdownHook(new Thread(SchemaCascadeIntegrationTest::stopContainer));
 
             String portMapping = runCmd(List.of("docker", "port", containerId, "5432/tcp")).trim();
@@ -688,19 +693,55 @@ class SchemaCascadeIntegrationTest {
         throw new IllegalStateException("PostgreSQL container did not become ready in time: " + jdbcUrl, last);
     }
 
+    /**
+     * Docker prints the container ID on stdout while pull progress goes to stderr. Keep the
+     * streams separate and accept only a full 64-character ID so a cold-cache pull cannot
+     * corrupt the ID (a merged multi-line value made `docker port` fail with "page not found").
+     */
+    static String extractContainerId(String dockerRunOutput) {
+        Matcher matcher = CONTAINER_ID.matcher(dockerRunOutput);
+        if (!matcher.find()) {
+            throw new IllegalStateException(
+                "Could not find a 64-character container id in docker run output: " + dockerRunOutput);
+        }
+        return matcher.group(1);
+    }
+
     private static String runCmd(List<String> cmd) throws Exception {
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                sb.append(line).append('\n');
+        return runCmd(cmd, 30);
+    }
+
+    private static String runCmd(List<String> cmd, long timeoutSeconds) throws Exception {
+        Process process = new ProcessBuilder(cmd).start();
+        StringBuilder stdout = new StringBuilder();
+        StringBuilder stderr = new StringBuilder();
+        try (ExecutorService drainers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Void> stdoutDrain = drainers.submit(() -> drain(process.getInputStream(), stdout));
+            Future<Void> stderrDrain = drainers.submit(() -> drain(process.getErrorStream(), stderr));
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+            stdoutDrain.get(5, TimeUnit.SECONDS);
+            stderrDrain.get(5, TimeUnit.SECONDS);
+            if (!finished) {
+                throw new IllegalStateException("Command timed out " + cmd + ": " + stdout + stderr);
+            }
+            if (process.exitValue() != 0) {
+                throw new IllegalStateException("Command failed " + cmd + ": " + stdout + stderr);
             }
         }
-        boolean done = p.waitFor(30, TimeUnit.SECONDS);
-        if (!done || p.exitValue() != 0) {
-            throw new IllegalStateException("Command failed " + cmd + ": " + sb);
+        return stdout.toString();
+    }
+
+    private static Void drain(InputStream stream, StringBuilder sink) throws IOException {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sink.append(line).append('\n');
+            }
         }
-        return sb.toString();
+        return null;
     }
 }
