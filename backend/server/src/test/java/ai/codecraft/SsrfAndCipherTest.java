@@ -431,7 +431,7 @@ class SsrfAndCipherTest {
             when(tokenService.verify("proxy-tok"))
                 .thenReturn(new ProxyTokenService.Claims(userId, exerciseId, modelId, 0L));
             when(configService.resolvePersonal(userId, modelId)).thenReturn(new ModelTarget(
-                modelId, userId, "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+                modelId, userId, "PERSONAL", "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
                 "http://ollama:" + port + "/v1", "qwen2.5", "sk-real-secret",
                 32768, 4096, false, null, null, 0.2
             ));
@@ -492,7 +492,7 @@ class SsrfAndCipherTest {
             ModelGateway gateway = new ModelGateway(guard, configService, p, exec);
 
             ModelTarget target = new ModelTarget(
-                UUID.randomUUID(), UUID.randomUUID(), "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+                UUID.randomUUID(), UUID.randomUUID(), "PERSONAL", "local-ollama", "CUSTOM", ModelProtocol.OPENAI_CHAT,
                 "http://ollama:" + port + "/v1", "qwen2.5", "sk-real-secret",
                 32768, 4096, false, null, null, 0.2
             );
