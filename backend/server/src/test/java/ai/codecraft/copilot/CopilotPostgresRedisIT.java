@@ -347,7 +347,7 @@ class CopilotPostgresRedisIT {
 
         ModelConfigService modelConfigs = mock(ModelConfigService.class);
         when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(new ModelTarget(
-            UUID.randomUUID(), userId, "test", "CUSTOM", ModelProtocol.OPENAI_CHAT,
+            UUID.randomUUID(), userId, "PERSONAL", "test", "CUSTOM", ModelProtocol.OPENAI_CHAT,
             "http://127.0.0.1:9999/v1", "gpt-test", "sk-test", 128_000, 4096, false, null, null, 0.0)));
 
         ModelGateway gateway = mock(ModelGateway.class);

@@ -108,6 +108,7 @@ class CopilotClosureAndLeaseRecoveryTest {
         return new ModelTarget(
             UUID.randomUUID(),
             UUID.randomUUID(),
+            "PERSONAL",
             "test-model",
             "CUSTOM",
             protocol,
