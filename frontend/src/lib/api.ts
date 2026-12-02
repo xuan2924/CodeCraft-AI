@@ -118,17 +118,20 @@ export const exerciseApi = {
     request<ExerciseItem>('/api/exercises', { method: 'POST', body: { problemId, selectedModelId, approvalMode } }),
   snapshot: (id: string, signal?: AbortSignal) =>
     request<ExerciseSnapshot>(`/api/exercises/${id}/snapshot`, { signal }),
-  remove: (id: string) => request<void>(`/api/exercises/${id}`, { method: 'DELETE' }),
+  remove: (id: string, controlToken: string) =>
+    request<void>(`/api/exercises/${id}`, { method: 'DELETE', controlToken }),
   updateSettings: (
     id: string,
+    controlToken: string,
     body: { selectedModelId?: string | null; approvalMode?: 'AUTO' | 'ASK' },
-    controlToken?: string | null,
-  ) =>
-    request<ExerciseItem>(`/api/exercises/${id}/settings`, { method: 'PUT', controlToken, body }),
+  ) => request<ExerciseItem>(`/api/exercises/${id}/settings`, { method: 'PUT', controlToken, body }),
   acquireControl: (id: string, token?: string | null) =>
     request<ControlLease>(`/api/exercises/${id}/control/acquire`, { method: 'POST', body: { token: token ?? '' } }),
-  takeoverControl: (id: string) =>
-    request<ControlLease>(`/api/exercises/${id}/control/takeover`, { method: 'POST' }),
+  takeoverControl: (id: string, expectedGeneration?: number) =>
+    request<ControlLease>(`/api/exercises/${id}/control/takeover`, {
+      method: 'POST',
+      body: expectedGeneration !== undefined ? { expectedGeneration } : undefined,
+    }),
   start: (id: string, controlToken: string) =>
     request<ExerciseItem>(`/api/exercises/${id}/start`, { method: 'POST', controlToken }),
   advanceChallenge: (id: string, controlToken: string) =>
@@ -178,9 +181,10 @@ export const exerciseApi = {
 export const copilotApi = {
   listConversations: (exerciseId: string) =>
     request<CopilotConversation[]>(`/api/exercises/${exerciseId}/copilot/conversations`),
-  createConversation: (exerciseId: string, title?: string) =>
+  createConversation: (exerciseId: string, controlToken: string, title?: string) =>
     request<CopilotConversation>(`/api/exercises/${exerciseId}/copilot/conversations`, {
       method: 'POST',
+      controlToken,
       body: { title },
     }),
   detail: (exerciseId: string, convId: string, signal?: AbortSignal) =>
@@ -219,9 +223,10 @@ export const copilotApi = {
       controlToken,
       body: { approvalId, approved },
     }),
-  askBtw: (exerciseId: string, convId: string, prompt: string) =>
+  askBtw: (exerciseId: string, convId: string, controlToken: string, prompt: string) =>
     request<BtwMessage>(`/api/exercises/${exerciseId}/copilot/conversations/${convId}/btw`, {
       method: 'POST',
+      controlToken,
       body: { prompt },
     }),
 };
@@ -229,13 +234,20 @@ export const copilotApi = {
 export const aiApi = {
   listInterviewer: (exerciseId: string) =>
     request<InterviewerMessage[]>(`/api/exercises/${exerciseId}/interviewer/messages`),
-  askInterviewer: (exerciseId: string, mode: 'CLARIFY' | 'HINT' | 'DEFENSE', content: string, hintLevel?: number) =>
+  askInterviewer: (
+    exerciseId: string,
+    controlToken: string,
+    mode: 'CLARIFY' | 'HINT' | 'DEFENSE',
+    content: string,
+    hintLevel?: number,
+  ) =>
     request<InterviewerMessage>(`/api/exercises/${exerciseId}/interviewer/messages`, {
       method: 'POST',
+      controlToken,
       body: { mode, content, hintLevel },
     }),
   getReport: (exerciseId: string) =>
     request<EvaluationReport | null>(`/api/exercises/${exerciseId}/report`),
-  retryReport: (exerciseId: string) =>
-    request<EvaluationReport>(`/api/exercises/${exerciseId}/report/retry`, { method: 'POST' }),
+  retryReport: (exerciseId: string, controlToken: string) =>
+    request<EvaluationReport>(`/api/exercises/${exerciseId}/report/retry`, { method: 'POST', controlToken }),
 };

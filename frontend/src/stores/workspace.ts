@@ -86,6 +86,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     controlToken.value = sessionStorage.getItem(`cc_ctrl_${id}`) ?? '';
   }
 
+  function handleWriteError(err: unknown, fallback: string): string {
+    if (err instanceof ApiError && err.code === 'STALE_CONTROL') {
+      controlStatus.value = 'STALE';
+      return '当前标签页控制权已过期，请点击上方「接管控制权」后重试';
+    }
+    return err instanceof Error ? err.message : fallback;
+  }
+
   async function acquireControl() {
     if (!exerciseId.value) return;
     const lease = await exerciseApi.acquireControl(exerciseId.value, controlToken.value || null);
@@ -99,11 +107,20 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   async function takeoverControl() {
     if (!exerciseId.value) return;
-    const lease = await exerciseApi.takeoverControl(exerciseId.value);
-    controlStatus.value = 'ACQUIRED';
-    controlGeneration.value = lease.generation;
-    controlToken.value = lease.token;
-    sessionStorage.setItem(`cc_ctrl_${exerciseId.value}`, lease.token);
+    try {
+      const lease = await exerciseApi.takeoverControl(exerciseId.value, controlGeneration.value);
+      controlStatus.value = 'ACQUIRED';
+      controlGeneration.value = lease.generation;
+      controlToken.value = lease.token;
+      saveError.value = '';
+      sessionStorage.setItem(`cc_ctrl_${exerciseId.value}`, lease.token);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'CONTROL_HELD') {
+        await acquireControl();
+        throw new Error('控制权已被其他标签页抢占，状态已刷新，请再次点击「接管控制权」', { cause: err });
+      }
+      throw err;
+    }
   }
 
   async function openFile(path: string) {
@@ -146,10 +163,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
       return true;
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'STALE_CONTROL') {
-        controlStatus.value = 'STALE';
-      }
-      saveError.value = err instanceof Error ? err.message : '保存失败';
+      saveError.value = handleWriteError(err, '保存失败');
       return false;
     } finally {
       saving.value = false;
@@ -385,6 +399,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     reportStreamMarkdown,
     liveTestOutput,
     reset,
+    handleWriteError,
     acquireControl,
     takeoverControl,
     openFile,

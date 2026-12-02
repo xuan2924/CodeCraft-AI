@@ -58,7 +58,7 @@ public class ProxyTokenService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Missing proxy token");
         }
         int dot = token.indexOf('.');
-        if (dot <= 0 || dot >= token.length() - 1) {
+        if (dot <= 0 || dot >= token.length() - 1 || token.indexOf('.', dot + 1) >= 0) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Malformed proxy token");
         }
         String encoded = token.substring(0, dot);
@@ -73,7 +73,7 @@ public class ProxyTokenService {
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token encoding");
         }
-        String[] parts = decoded.split("\\|");
+        String[] parts = decoded.split("\\|", -1);
         if (parts.length != 4) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token payload");
         }
@@ -82,10 +82,22 @@ public class ProxyTokenService {
             if (clock.millis() > exp) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED, "Proxy token expired");
             }
-            return new Claims(UUID.fromString(parts[0]), UUID.fromString(parts[1]), UUID.fromString(parts[2]), exp);
+            return new Claims(
+                parseStrictUuid(parts[0]),
+                parseStrictUuid(parts[1]),
+                parseStrictUuid(parts[2]),
+                exp
+            );
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "Invalid proxy token payload");
         }
+    }
+
+    private static UUID parseStrictUuid(String raw) {
+        if (raw == null || raw.length() != 36) {
+            throw new IllegalArgumentException("Non-canonical UUID");
+        }
+        return UUID.fromString(raw);
     }
 
     /** Computes base64url HMAC-SHA256 signature binding a Go ProxyBridge UDS exerciseId using rpcKey. */

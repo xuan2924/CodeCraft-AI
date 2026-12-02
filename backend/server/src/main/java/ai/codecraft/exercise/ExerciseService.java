@@ -246,7 +246,6 @@ public class ExerciseService {
         ExerciseStore.TransitionResult res = store.markEndedAndQueueReport(user.userId(), exerciseId);
         if (res.changed()) {
             AppConfig.afterCommit(() -> {
-                redis.releaseControl(exerciseId);
                 redis.enqueueReport(exerciseId, user.userId());
                 controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
                 sseHub.broadcast(exerciseId, "exercise_state",
@@ -256,7 +255,8 @@ public class ExerciseService {
         return res.exercise();
     }
 
-    public void delete(UserSession user, UUID exerciseId) {
+    public void delete(UserSession user, UUID exerciseId, String controlToken) {
+        redis.verifyControl(exerciseId, user.userId(), controlToken);
         ExerciseView ex = store.deleteOwned(user.userId(), exerciseId);
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
@@ -299,8 +299,14 @@ public class ExerciseService {
     }
 
     public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId) {
+        return takeoverControl(user, exerciseId, null);
+    }
+
+    public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId, Long expectedGeneration) {
         requireOwned(user.userId(), exerciseId);
-        var lease = redis.takeoverControl(exerciseId, user.userId());
+        var lease = expectedGeneration != null
+            ? redis.takeoverControl(exerciseId, user.userId(), expectedGeneration)
+            : redis.takeoverControl(exerciseId, user.userId());
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
         controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());

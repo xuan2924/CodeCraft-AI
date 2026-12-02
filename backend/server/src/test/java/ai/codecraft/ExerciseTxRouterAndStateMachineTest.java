@@ -128,7 +128,8 @@ class ExerciseTxRouterAndStateMachineTest {
 
         ExerciseView ended = service.end(user, exId, "valid-tok");
         assertThat(ended.state()).isEqualTo("ENDED");
-        verify(redis).releaseControl(exId);
+        // Ticket 13 semantics: END preserves the control lease so the holder can retryReport after ENDED.
+        verify(redis, never()).releaseControl(exId);
         verify(redis).enqueueReport(exId, userId);
 
         assertThatThrownBy(() -> service.updateSettings(user, exId, "valid-tok", new UpdateSettingsRequest(null, "AUTO")))
@@ -437,6 +438,9 @@ class ExerciseTxRouterAndStateMachineTest {
             if (norm.startsWith("UPDATE EXERCISES SET STATE = 'ACTIVE'")) {
                 UUID id = (UUID) params.get(0);
                 Row r = findRow(id);
+                if (!"READY".equals(r.state)) {
+                    return 0;
+                }
                 r.state = "ACTIVE";
                 r.startedAt = Instant.now();
                 r.updatedAt = Instant.now();
@@ -445,6 +449,9 @@ class ExerciseTxRouterAndStateMachineTest {
             if (norm.startsWith("UPDATE EXERCISES SET STATE = 'ENDED'")) {
                 UUID id = (UUID) params.get(0);
                 Row r = findRow(id);
+                if (!"ACTIVE".equals(r.state)) {
+                    return 0;
+                }
                 r.state = "ENDED";
                 r.endedAt = Instant.now();
                 r.updatedAt = Instant.now();
@@ -455,6 +462,9 @@ class ExerciseTxRouterAndStateMachineTest {
                 String mode = (String) params.get(1);
                 UUID id = (UUID) params.get(2);
                 Row r = findRow(id);
+                if ("ENDED".equals(r.state)) {
+                    return 0;
+                }
                 r.modelId = modelId;
                 r.approvalMode = mode;
                 r.updatedAt = Instant.now();

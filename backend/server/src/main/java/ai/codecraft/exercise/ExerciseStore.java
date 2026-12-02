@@ -125,50 +125,62 @@ public class ExerciseStore {
 
     @Transactional
     public TransitionResult markActiveIfReady(UUID userId, UUID exerciseId) {
-        ExerciseView ex = requireOwnedForUpdate(userId, exerciseId);
-        if ("ENDED".equals(ex.state())) {
+        int updated = jdbc.sql("""
+            UPDATE exercises
+            SET state = 'ACTIVE', started_at = now(), updated_at = now()
+            WHERE id = ? AND user_id = ? AND state = 'READY'
+            """)
+            .params(exerciseId, userId)
+            .update();
+        ExerciseView current = requireOwned(userId, exerciseId);
+        if (updated > 0) {
+            return new TransitionResult(current, true);
+        }
+        if ("ENDED".equals(current.state())) {
             throw new BusinessException(ErrorCode.CONFLICT, "Ended exercise cannot be restarted");
         }
-        if ("READY".equals(ex.state())) {
-            jdbc.sql("UPDATE exercises SET state = 'ACTIVE', started_at = now(), updated_at = now() WHERE id = ?")
-                .param(exerciseId)
-                .update();
-            return new TransitionResult(requireOwned(userId, exerciseId), true);
-        }
-        return new TransitionResult(ex, false);
+        return new TransitionResult(current, false);
     }
 
     @Transactional
     public TransitionResult advanceToChallenge(UUID userId, UUID exerciseId) {
-        ExerciseView ex = requireOwnedForUpdate(userId, exerciseId);
-        if (!"ACTIVE".equals(ex.state())) {
-            throw new BusinessException(ErrorCode.CONFLICT, "Exercise must be ACTIVE (current: " + ex.state() + ")");
+        ExerciseView current = requireOwned(userId, exerciseId);
+        if (!"ACTIVE".equals(current.state())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Exercise must be ACTIVE (current: " + current.state() + ")");
         }
-        if ("CHALLENGE".equals(ex.stage())) {
-            return new TransitionResult(ex, false);
+        if ("CHALLENGE".equals(current.stage())) {
+            return new TransitionResult(current, false);
         }
         if (!hasPassedBase(exerciseId)) {
             throw new BusinessException(ErrorCode.CONFLICT, "Must pass BASE hidden tests before entering CHALLENGE stage");
         }
-        jdbc.sql("UPDATE exercises SET stage = 'CHALLENGE', updated_at = now() WHERE id = ?")
-            .param(exerciseId)
+        int updated = jdbc.sql("""
+            UPDATE exercises
+            SET stage = 'CHALLENGE', updated_at = now()
+            WHERE id = ? AND user_id = ? AND state = 'ACTIVE' AND stage = 'BASE'
+            """)
+            .params(exerciseId, userId)
             .update();
-        return new TransitionResult(requireOwned(userId, exerciseId), true);
+        return new TransitionResult(requireOwned(userId, exerciseId), updated > 0);
     }
 
     @Transactional
     public TransitionResult markEndedAndQueueReport(UUID userId, UUID exerciseId) {
-        ExerciseView ex = requireOwnedForUpdate(userId, exerciseId);
-        if ("ENDED".equals(ex.state())) {
-            return new TransitionResult(ex, false);
-        }
-        if (!"ACTIVE".equals(ex.state())) {
-            throw new BusinessException(ErrorCode.CONFLICT,
-                "Cannot end exercise before it has started (current: " + ex.state() + ")");
-        }
-        jdbc.sql("UPDATE exercises SET state = 'ENDED', ended_at = now(), updated_at = now() WHERE id = ?")
-            .param(exerciseId)
+        int updated = jdbc.sql("""
+            UPDATE exercises
+            SET state = 'ENDED', ended_at = now(), updated_at = now()
+            WHERE id = ? AND user_id = ? AND state = 'ACTIVE'
+            """)
+            .params(exerciseId, userId)
             .update();
+        if (updated == 0) {
+            ExerciseView current = requireOwned(userId, exerciseId);
+            if ("ENDED".equals(current.state())) {
+                return new TransitionResult(current, false);
+            }
+            throw new BusinessException(ErrorCode.CONFLICT,
+                "Cannot end exercise before it has started (current: " + current.state() + ")");
+        }
         jdbc.sql("""
             INSERT INTO evaluation_reports (exercise_id, state)
             VALUES (?, 'QUEUED')
@@ -181,33 +193,36 @@ public class ExerciseStore {
 
     @Transactional
     public ExerciseView updateSettings(UUID userId, UUID exerciseId, UpdateSettingsRequest req) {
-        ExerciseView ex = requireOwnedForUpdate(userId, exerciseId);
-        if ("ENDED".equals(ex.state())) {
+        ExerciseView current = requireOwned(userId, exerciseId);
+        if ("ENDED".equals(current.state())) {
             throw new BusinessException(ErrorCode.CONFLICT, "Ended exercise settings cannot be modified");
         }
-        UUID modelId = req.selectedModelId() != null ? req.selectedModelId() : ex.selectedModelId();
+        UUID modelId = req.selectedModelId() != null ? req.selectedModelId() : current.selectedModelId();
         String mode = req.approvalMode() != null
             ? ("ASK".equalsIgnoreCase(req.approvalMode()) ? "ASK" : "AUTO")
-            : ex.approvalMode();
-        jdbc.sql("UPDATE exercises SET selected_model_id = ?, approval_mode = ?, updated_at = now() WHERE id = ?")
-            .params(modelId, mode, exerciseId)
+            : current.approvalMode();
+        int updated = jdbc.sql("""
+            UPDATE exercises
+            SET selected_model_id = ?, approval_mode = ?, updated_at = now()
+            WHERE id = ? AND user_id = ? AND state <> 'ENDED'
+            """)
+            .params(modelId, mode, exerciseId, userId)
             .update();
-        return requireOwned(userId, exerciseId);
+        ExerciseView after = requireOwned(userId, exerciseId);
+        if (updated == 0 && "ENDED".equals(after.state())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Ended exercise settings cannot be modified");
+        }
+        return after;
     }
 
     @Transactional
     public ExerciseView deleteOwned(UUID userId, UUID exerciseId) {
-        ExerciseView ex = requireOwnedForUpdate(userId, exerciseId);
-        jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, userId).update();
+        ExerciseView ex = requireOwned(userId, exerciseId);
+        int deleted = jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, userId).update();
+        if (deleted == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "Exercise not found");
+        }
         return ex;
-    }
-
-    private ExerciseView requireOwnedForUpdate(UUID userId, UUID exerciseId) {
-        return jdbc.sql(SELECT_COLUMNS + "FROM exercises WHERE id = ? AND user_id = ? FOR UPDATE")
-            .params(exerciseId, userId)
-            .query(this::mapExercise)
-            .optional()
-            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Exercise not found"));
     }
 
     private ExerciseView mapExercise(ResultSet rs, int row) throws SQLException {

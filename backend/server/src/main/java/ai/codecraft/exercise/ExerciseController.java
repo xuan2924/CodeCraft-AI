@@ -17,6 +17,7 @@ import ai.codecraft.exercise.ExerciseDtos.RunCommandRequestBody;
 import ai.codecraft.exercise.ExerciseDtos.RunTestRequestBody;
 import ai.codecraft.exercise.ExerciseDtos.SaveBatchRequest;
 import ai.codecraft.exercise.ExerciseDtos.SaveFileRequest;
+import ai.codecraft.exercise.ExerciseDtos.TakeoverControlRequest;
 import ai.codecraft.exercise.ExerciseDtos.TestRunView;
 import ai.codecraft.exercise.ExerciseDtos.UpdateSettingsRequest;
 import ai.codecraft.redis.SseHub;
@@ -71,8 +72,12 @@ public class ExerciseController {
     }
 
     @DeleteMapping("/api/exercises/{id}")
-    public ApiResponse<Void> delete(@PathVariable UUID id, HttpServletRequest req) {
-        service.delete(AuthInterceptor.current(req), id);
+    public ApiResponse<Void> delete(
+        @PathVariable UUID id,
+        @RequestHeader(value = CONTROL_HEADER, required = false) String controlToken,
+        HttpServletRequest req
+    ) {
+        service.delete(AuthInterceptor.current(req), id, controlToken);
         return ApiResponse.ok();
     }
 
@@ -97,8 +102,13 @@ public class ExerciseController {
     }
 
     @PostMapping("/api/exercises/{id}/control/takeover")
-    public ApiResponse<ControlLeaseView> takeoverControl(@PathVariable UUID id, HttpServletRequest req) {
-        return ApiResponse.ok(service.takeoverControl(AuthInterceptor.current(req), id));
+    public ApiResponse<ControlLeaseView> takeoverControl(
+        @PathVariable UUID id,
+        @RequestBody(required = false) TakeoverControlRequest body,
+        HttpServletRequest req
+    ) {
+        Long expectedGeneration = body != null ? body.expectedGeneration() : null;
+        return ApiResponse.ok(service.takeoverControl(AuthInterceptor.current(req), id, expectedGeneration));
     }
 
     @PostMapping("/api/exercises/{id}/start")

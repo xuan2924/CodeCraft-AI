@@ -30,6 +30,8 @@ public final class ExerciseDtos {
 
     public record UpdateSettingsRequest(UUID selectedModelId, String approvalMode) {}
 
+    public record TakeoverControlRequest(Long expectedGeneration) {}
+
     public record ControlLeaseView(String status, String token, long generation) {}
 
     public record FileTreeView(long revision, List<String> paths, Map<String, String> hashes, List<String> editableRoots) {}

@@ -248,8 +248,9 @@ public class CopilotAgentLoop {
         return list;
     }
 
-    public ConversationView createConversation(UserSession user, UUID exerciseId, String title) {
+    public ConversationView createConversation(UserSession user, UUID exerciseId, String controlToken, String title) {
         exercises.requireOwned(user.userId(), exerciseId);
+        exercises.verifyControl(user.userId(), exerciseId, controlToken);
         return store.createConversation(exerciseId, title);
     }
 
@@ -319,7 +320,7 @@ public class CopilotAgentLoop {
     }
 
     /** BTW: Parallel read-only side question that never blocks or mutates the main conversation thread. */
-    public BtwMessageView askBtw(UserSession user, UUID exerciseId, UUID convId, String prompt) {
+    public BtwMessageView askBtw(UserSession user, UUID exerciseId, UUID convId, String controlToken, String prompt) {
         if (prompt == null || prompt.isBlank()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "prompt is required");
         }
@@ -328,6 +329,7 @@ public class CopilotAgentLoop {
         }
         redis.checkRateLimit("copilot-btw", user.userId().toString(), 20, 0.5);
         ExerciseView ex = exercises.requireOwned(user.userId(), exerciseId);
+        exercises.verifyControl(user.userId(), exerciseId, controlToken);
         store.requireConversation(exerciseId, convId);
         ModelTarget target = resolveModel(ex, user.userId());
 

@@ -43,22 +43,51 @@ public class RedisStateService {
     private static final DefaultRedisScript<List> ACQUIRE_CONTROL_SCRIPT = new DefaultRedisScript<>("""
         local curToken = redis.call('HGET', KEYS[1], 'token')
         local curGen = tonumber(redis.call('HGET', KEYS[1], 'generation') or '0')
-        if (not curToken) or curToken == '' or curToken == ARGV[1] then
-            if curGen == 0 then curGen = 1 end
-            local tok = (curToken and curToken ~= '') and curToken or ARGV[2]
-            redis.call('HSET', KEYS[1], 'token', tok, 'generation', tostring(curGen), 'userId', ARGV[3])
+        local expMs = tonumber(redis.call('HGET', KEYS[1], 'expiresAtMs') or '0')
+        local nowMs = tonumber(ARGV[5])
+        local expired = (expMs > 0 and expMs <= nowMs)
+        if (not curToken) or curToken == '' or expired or curToken == ARGV[1] then
+            local nextGen = curGen
+            if expired or nextGen == 0 then
+                nextGen = curGen + 1
+            end
+            local tok = (not expired and curToken and curToken ~= '') and curToken or ARGV[2]
+            redis.call('HSET', KEYS[1], 'token', tok, 'generation', tostring(nextGen), 'userId', ARGV[3], 'expiresAtMs', ARGV[6])
             redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
-            return {'ACQUIRED', tok, tostring(curGen)}
+            return {'ACQUIRED', tok, tostring(nextGen)}
         end
         redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
         return {'HELD', '', tostring(curGen)}
         """, List.class);
 
     private static final DefaultRedisScript<List> TAKEOVER_CONTROL_SCRIPT = new DefaultRedisScript<>("""
-        local curGen = tonumber(redis.call('HGET', KEYS[1], 'generation') or '0') + 1
-        redis.call('HSET', KEYS[1], 'token', ARGV[1], 'generation', tostring(curGen), 'userId', ARGV[2])
+        local curGen = tonumber(redis.call('HGET', KEYS[1], 'generation') or '0')
+        local expectedGen = tonumber(ARGV[4])
+        if curGen ~= expectedGen then
+            return {'CONFLICT', '', tostring(curGen)}
+        end
+        local nextGen = curGen + 1
+        redis.call('HSET', KEYS[1], 'token', ARGV[1], 'generation', tostring(nextGen), 'userId', ARGV[2], 'expiresAtMs', ARGV[5])
         redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
-        return {ARGV[1], tostring(curGen)}
+        return {'ACQUIRED', ARGV[1], tostring(nextGen)}
+        """, List.class);
+
+    private static final DefaultRedisScript<List> VERIFY_CONTROL_SCRIPT = new DefaultRedisScript<>("""
+        local vals = redis.call('HMGET', KEYS[1], 'token', 'generation', 'userId', 'expiresAtMs')
+        local curToken = vals[1]
+        local curGen = vals[2]
+        local curUser = vals[3]
+        local expMs = tonumber(vals[4] or '0')
+        local nowMs = tonumber(ARGV[3])
+        if (not curToken) or curToken == '' or curToken ~= ARGV[1] or curUser ~= ARGV[2] then
+            return {'STALE', '0'}
+        end
+        if expMs > 0 and expMs <= nowMs then
+            return {'STALE', '0'}
+        end
+        redis.call('HSET', KEYS[1], 'expiresAtMs', ARGV[4])
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+        return {'OK', tostring(curGen)}
         """, List.class);
 
     private static final DefaultRedisScript<Long> TOKEN_BUCKET_SCRIPT = new DefaultRedisScript<>("""
@@ -127,7 +156,12 @@ public class RedisStateService {
 
     public void saveSession(String tokenHash, String userId, String username, String role) {
         String key = "cc:sess:" + tokenHash;
-        redis.opsForHash().putAll(key, Map.of("userId", userId, "username", username, "role", role));
+        String expiresAtMs = String.valueOf(clock.millis() + SESSION_TTL.toMillis());
+        redis.opsForHash().putAll(key, Map.of(
+            "userId", userId,
+            "username", username,
+            "role", role,
+            "expiresAtMs", expiresAtMs));
         redis.expire(key, SESSION_TTL);
     }
 
@@ -137,6 +171,13 @@ public class RedisStateService {
         if (entries.isEmpty()) {
             return Optional.empty();
         }
+        Object expObj = entries.get("expiresAtMs");
+        if (expObj != null && Long.parseLong(String.valueOf(expObj)) <= clock.millis()) {
+            redis.delete(key);
+            return Optional.empty();
+        }
+        String nextExpiresAtMs = String.valueOf(clock.millis() + SESSION_TTL.toMillis());
+        redis.opsForHash().put(key, "expiresAtMs", nextExpiresAtMs);
         redis.expire(key, SESSION_TTL);
         return Optional.of(entries);
     }
@@ -150,11 +191,15 @@ public class RedisStateService {
     public ControlLease acquireControl(UUID exerciseId, UUID userId, String clientToken) {
         String key = "cc:ctrl:" + exerciseId;
         String candidate = UUID.randomUUID().toString().replace("-", "");
+        long nowMs = clock.millis();
+        long expiresAtMs = nowMs + CONTROL_TTL.toMillis();
         List<?> res = redis.execute(ACQUIRE_CONTROL_SCRIPT, List.of(key),
             clientToken == null ? "" : clientToken,
             candidate,
             userId.toString(),
-            String.valueOf(CONTROL_TTL.toSeconds()));
+            String.valueOf(CONTROL_TTL.toSeconds()),
+            String.valueOf(nowMs),
+            String.valueOf(expiresAtMs));
         if (res == null || res.size() < 3) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Redis control acquire failed");
         }
@@ -162,31 +207,55 @@ public class RedisStateService {
     }
 
     public ControlLease takeoverControl(UUID exerciseId, UUID userId) {
+        return takeoverControl(exerciseId, userId, currentGeneration(exerciseId));
+    }
+
+    public ControlLease takeoverControl(UUID exerciseId, UUID userId, long expectedGeneration) {
+        if (expectedGeneration < 0) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "expectedGeneration must be >= 0");
+        }
         String key = "cc:ctrl:" + exerciseId;
         String nextToken = UUID.randomUUID().toString().replace("-", "");
+        long expiresAtMs = clock.millis() + CONTROL_TTL.toMillis();
         List<?> res = redis.execute(TAKEOVER_CONTROL_SCRIPT, List.of(key),
             nextToken,
             userId.toString(),
-            String.valueOf(CONTROL_TTL.toSeconds()));
-        if (res == null || res.size() < 2) {
+            String.valueOf(CONTROL_TTL.toSeconds()),
+            String.valueOf(expectedGeneration),
+            String.valueOf(expiresAtMs));
+        if (res == null || res.size() < 3) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Redis control takeover failed");
         }
-        return new ControlLease("ACQUIRED", String.valueOf(res.get(0)), Long.parseLong(String.valueOf(res.get(1))));
+        String status = String.valueOf(res.get(0));
+        long gen = Long.parseLong(String.valueOf(res.get(2)));
+        if (!"ACQUIRED".equals(status)) {
+            throw new BusinessException(ErrorCode.CONTROL_HELD,
+                "Exercise control generation changed (current: " + gen + "); refresh and retry");
+        }
+        return new ControlLease(status, String.valueOf(res.get(1)), gen);
     }
 
-    /** Verifies X-Control-Token in O(1) and returns current generation (used as Go fenceEpoch). */
+    /** Atomically verifies X-Control-Token and renews TTL in a single Lua script, returning current generation (Go fenceEpoch). */
     public long verifyControl(UUID exerciseId, UUID userId, String token) {
         if (token == null || token.isBlank()) {
             throw new BusinessException(ErrorCode.STALE_CONTROL, "Missing X-Control-Token header");
         }
         String key = "cc:ctrl:" + exerciseId;
-        List<Object> vals = redis.opsForHash().multiGet(key, List.of("token", "generation", "userId"));
-        if (vals.size() < 3 || vals.get(0) == null || !token.equals(String.valueOf(vals.get(0)))
-            || !userId.toString().equals(String.valueOf(vals.get(2)))) {
+        long nowMs = clock.millis();
+        long expiresAtMs = nowMs + CONTROL_TTL.toMillis();
+        List<?> res = redis.execute(VERIFY_CONTROL_SCRIPT, List.of(key),
+            token,
+            userId.toString(),
+            String.valueOf(nowMs),
+            String.valueOf(expiresAtMs),
+            String.valueOf(CONTROL_TTL.toSeconds()));
+        if (res == null || res.size() < 2) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Redis control verify failed");
+        }
+        if (!"OK".equals(String.valueOf(res.get(0)))) {
             throw new BusinessException(ErrorCode.STALE_CONTROL, "Exercise control is held by another tab; click Take Over");
         }
-        redis.expire(key, CONTROL_TTL);
-        return Long.parseLong(String.valueOf(vals.get(1)));
+        return Long.parseLong(String.valueOf(res.get(1)));
     }
 
     public long currentGeneration(UUID exerciseId) {
@@ -200,16 +269,32 @@ public class RedisStateService {
 
     // --- O(1) Token Bucket Rate Limiter ---
 
-    public void checkRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
+    /**
+     * Evaluates O(1) token bucket quota. Returns {@code true} if allowed, {@code false} if exhausted,
+     * and throws {@link BusinessException} with {@link ErrorCode#SERVICE_UNAVAILABLE} if Redis is unreachable.
+     */
+    public boolean allowRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
         String key = "cc:rl:" + scope + ":" + subject;
         long ttlSec = Math.max(60L, (long) Math.ceil(capacity / Math.max(0.01, refillPerSecond)) * 2);
-        Long allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
-            String.valueOf(capacity),
-            String.valueOf(refillPerSecond),
-            String.valueOf(clock.millis()),
-            "1",
-            String.valueOf(ttlSec));
-        if (allowed == null || allowed == 0L) {
+        Long allowed;
+        try {
+            allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
+                String.valueOf(capacity),
+                String.valueOf(refillPerSecond),
+                String.valueOf(clock.millis()),
+                "1",
+                String.valueOf(ttlSec));
+        } catch (RuntimeException ex) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Rate limiter unavailable");
+        }
+        if (allowed == null) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Rate limiter unavailable");
+        }
+        return allowed > 0L;
+    }
+
+    public void checkRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
+        if (!allowRateLimit(scope, subject, capacity, refillPerSecond)) {
             throw new BusinessException(ErrorCode.RATE_LIMITED, "Rate limit exceeded for " + scope);
         }
     }
