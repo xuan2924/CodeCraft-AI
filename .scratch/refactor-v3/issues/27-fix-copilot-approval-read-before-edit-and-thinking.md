@@ -33,6 +33,6 @@
 验证命令与结果（worktree `D:\hot\prototype\cc-v3-wt-27`）：
 
 - `cd backend/server && ./mvnw -q validate`：exit 0（Checkstyle）。
-- `cd backend/server && ./mvnw test`：`Tests run: 93, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS`（含 Docker 真实 PG17 的 SchemaCascadeIntegrationTest 7 项）。
-- `cd frontend && npm run typecheck && npm run lint && npm run test:unit`：均通过；`Test Files 6 passed (6)`，`Tests 17 passed (17)`。
+- `cd backend/server && ./mvnw test`：合入 `feat/refactor-v3-fixes`（d762d08）后 `Tests run: 110, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS`（含 Docker 真实 PG17 的 SchemaCascadeIntegrationTest 7 项）。
+- `cd frontend && npm run typecheck && npm run lint && npm run test:unit`：合入后均通过；`Test Files 13 passed (13)`，`Tests 43 passed (43)`。
 - 未运行：`CopilotPostgresRedisIT`（需 `CODECRAFT_IT_PG_URL`/`CODECRAFT_IT_REDIS_HOST` 环境，默认跳过）。
