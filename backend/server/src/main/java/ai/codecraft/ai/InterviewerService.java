@@ -80,12 +80,15 @@ public class InterviewerService {
         return listInternal(exerciseId);
     }
 
-    public InterviewerMessageView ask(UserSession user, UUID exerciseId, String modeRaw, Integer hintLevel, String content) {
+    public InterviewerMessageView ask(
+        UserSession user, UUID exerciseId, String controlToken, String modeRaw, Integer hintLevel, String content
+    ) {
         if (content == null || content.isBlank()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "message content is required");
         }
         redis.checkRateLimit("interviewer", user.userId().toString(), 20, 0.5);
         ExerciseView ex = exercises.requireOwned(user.userId(), exerciseId);
+        exercises.verifyControl(user.userId(), exerciseId, controlToken);
         String mode = normalizeMode(modeRaw);
         Integer level = "HINT".equals(mode) ? Math.max(1, Math.min(3, hintLevel == null ? 1 : hintLevel)) : null;
 
