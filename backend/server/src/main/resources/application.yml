@@ -66,3 +66,5 @@ codecraft:
     web-api-key: ${COPILOT_WEB_API_KEY:}
     web-base-url: ${COPILOT_WEB_BASE_URL:https://api.tavily.com/}
     web-timeout: ${COPILOT_WEB_TIMEOUT:20s}
+  exercise:
+    max-unfinished: ${EXERCISE_MAX_UNFINISHED:1}
