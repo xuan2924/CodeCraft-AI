@@ -177,16 +177,32 @@ public class RedisStateService {
 
     // --- O(1) Token Bucket Rate Limiter ---
 
-    public void checkRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
+    /**
+     * Evaluates O(1) token bucket quota. Returns {@code true} if allowed, {@code false} if exhausted,
+     * and throws {@link BusinessException} with {@link ErrorCode#SERVICE_UNAVAILABLE} if Redis is unreachable.
+     */
+    public boolean allowRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
         String key = "cc:rl:" + scope + ":" + subject;
         long ttlSec = Math.max(60L, (long) Math.ceil(capacity / Math.max(0.01, refillPerSecond)) * 2);
-        Long allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
-            String.valueOf(capacity),
-            String.valueOf(refillPerSecond),
-            String.valueOf(clock.millis()),
-            "1",
-            String.valueOf(ttlSec));
-        if (allowed == null || allowed == 0L) {
+        Long allowed;
+        try {
+            allowed = redis.execute(TOKEN_BUCKET_SCRIPT, List.of(key),
+                String.valueOf(capacity),
+                String.valueOf(refillPerSecond),
+                String.valueOf(clock.millis()),
+                "1",
+                String.valueOf(ttlSec));
+        } catch (RuntimeException ex) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Rate limiter unavailable");
+        }
+        if (allowed == null) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "Rate limiter unavailable");
+        }
+        return allowed > 0L;
+    }
+
+    public void checkRateLimit(String scope, String subject, int capacity, double refillPerSecond) {
+        if (!allowRateLimit(scope, subject, capacity, refillPerSecond)) {
             throw new BusinessException(ErrorCode.RATE_LIMITED, "Rate limit exceeded for " + scope);
         }
     }
