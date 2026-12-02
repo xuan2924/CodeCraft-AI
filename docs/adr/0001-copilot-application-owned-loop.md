@@ -1,5 +1,6 @@
 ---
 status: accepted
+v3: amended
 ---
 
 # ADR-0001：Copilot 采用 LangChain4j 模型 API + 应用自管循环
@@ -24,5 +25,5 @@ Copilot 需要支持长时人工审批暂停（`ASK` 模式）、运行中途方
 
 ## 关键源码
 
-- `CopilotCoordinator.java`、`CopilotRunner.java`、`CopilotToolExecutor.java`
-- 设计详情：[Copilot Loop 与工具](../design/copilot-loop-and-tools.md)
+- `CopilotAgentLoop.java`、`CopilotTools.java`、`CopilotStore.java`
+- 设计详情：`docs/design/copilot-loop-and-tools.md`（STALE，票 35 重写）

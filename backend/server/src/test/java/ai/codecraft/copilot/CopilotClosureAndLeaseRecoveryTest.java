@@ -1195,7 +1195,7 @@ class CopilotClosureAndLeaseRecoveryTest {
         loopsToClose.add(agent);
 
         TaskView mainTask = agent.send(session, exId, conv.id(), "ctrl-1", "long task");
-        agent.askBtw(session, exId, conv.id(), "side question");
+        agent.askBtw(session, exId, conv.id(), "ctrl-1", "side question");
 
         assertThat(mainInLlm.await(3, TimeUnit.SECONDS)).isTrue();
         assertThat(btwInLlm.await(3, TimeUnit.SECONDS)).isTrue();

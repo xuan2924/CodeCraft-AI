@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: v3-refactor-2026
 ---
 
 # ADR-0004：自定义模型地址仅校验 HTTPS 且禁止重定向
+
+> 本文决策已被 v3 架构取代，仅用于理解旧版取舍。
+
 
 ## 背景
 

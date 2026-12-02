@@ -444,7 +444,7 @@ class TabControlCasAndStaleTest {
         CopilotAgentLoop agentLoop = new CopilotAgentLoop(
             copilotStore, mock(CopilotTools.class), exerciseService, problems,
             modelConfigs, mock(ModelGateway.class), mock(SkillService.class),
-            redis, sseHub, mock(ControlBus.class), direct, props);
+            redis, sseHub, mock(ControlBus.class), direct, props, Clock.systemUTC());
 
         InterviewerService interviewer = new InterviewerService(
             jdbc, exerciseService, problems, modelConfigs, mock(ModelGateway.class), redis, sseHub, direct);
@@ -456,6 +456,10 @@ class TabControlCasAndStaleTest {
                 .query(any(RowMapper.class))
                 .optional())
             .thenReturn(Optional.of(new ReportView(exerciseId, "QUEUED", null, "", "{}", null, Instant.now())));
+        when(jdbc.sql(contains("INSERT INTO evaluation_reports"))
+                .param(exerciseId)
+                .update())
+            .thenReturn(1);
 
         MockMvc mvc = MockMvcBuilders
             .standaloneSetup(

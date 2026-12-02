@@ -200,13 +200,13 @@ class EvaluatorAndInterviewerBoundsTest {
 
         // 1. Existing QUEUED or RUNNING report must be rejected with CONFLICT and never enqueued
         db.seedReportRow(exerciseId, "QUEUED");
-        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId))
+        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId, "ctrl-1"))
             .isInstanceOf(BusinessException.class)
             .extracting(e -> ((BusinessException) e).errorCode())
             .isEqualTo(ErrorCode.CONFLICT);
 
         db.seedReportRow(exerciseId, "RUNNING");
-        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId))
+        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId, "ctrl-1"))
             .isInstanceOf(BusinessException.class)
             .extracting(e -> ((BusinessException) e).errorCode())
             .isEqualTo(ErrorCode.CONFLICT);
@@ -223,7 +223,7 @@ class EvaluatorAndInterviewerBoundsTest {
                 ready.countDown();
                 try {
                     go.await(5, TimeUnit.SECONDS);
-                    evaluator.retryReport(user, exerciseId);
+                    evaluator.retryReport(user, exerciseId, "ctrl-1");
                     successes.incrementAndGet();
                 } catch (BusinessException ex) {
                     if (ex.errorCode() == ErrorCode.CONFLICT) {
@@ -248,7 +248,7 @@ class EvaluatorAndInterviewerBoundsTest {
         db.seedReportRow(exerciseId, "FAILED");
         doThrow(new BusinessException(ErrorCode.RATE_LIMITED, "Rate limit exceeded"))
             .when(redis).checkRateLimit(eq("report-retry"), eq(userId.toString()), anyInt(), anyDouble());
-        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId))
+        assertThatThrownBy(() -> evaluator.retryReport(user, exerciseId, "ctrl-1"))
             .isInstanceOf(BusinessException.class)
             .extracting(e -> ((BusinessException) e).errorCode())
             .isEqualTo(ErrorCode.RATE_LIMITED);
@@ -349,7 +349,7 @@ class EvaluatorAndInterviewerBoundsTest {
 
         InterviewerService interviewer = new InterviewerService(
             db.jdbcClient(), exercises, problems, modelConfigs, gateway, redis, sseHub, directExecutor());
-        interviewer.ask(user, exerciseId, "CLARIFY", null, "Can quantity be 0?");
+        interviewer.ask(user, exerciseId, "ctrl-1", "CLARIFY", null, "Can quantity be 0?");
 
         verify(sseHub).broadcast(eq(exerciseId), eq("interviewer_error"), sseCaptor.capture());
         assertThat(sseCaptor.getValue().get("error")).isEqualTo("Interviewer failed");
@@ -456,7 +456,7 @@ class EvaluatorAndInterviewerBoundsTest {
 
         InterviewerService interviewer = new InterviewerService(
             db.jdbcClient(), exercises, problems, modelConfigs, gateway, redis, sseHub, directExecutor());
-        interviewer.ask(user, exerciseId, "CLARIFY", null, "Explain");
+        interviewer.ask(user, exerciseId, "ctrl-1", "CLARIFY", null, "Explain");
         List<InterviewerMessageView> msgs = interviewer.listMessages(user, exerciseId);
         assertThat(msgs.getLast().role()).isEqualTo("ASSISTANT");
         assertThat(msgs.getLast().content().length()).isEqualTo(InterviewerService.MAX_STREAM_CHARS);
