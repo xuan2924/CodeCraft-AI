@@ -126,8 +126,9 @@ public class EvaluatorService {
         return findReport(exerciseId);
     }
 
-    public ReportView retryReport(UserSession user, UUID exerciseId) {
+    public ReportView retryReport(UserSession user, UUID exerciseId, String controlToken) {
         ExerciseView ex = exercises.requireOwned(user.userId(), exerciseId);
+        exercises.verifyControl(user.userId(), exerciseId, controlToken);
         if (!"ENDED".equals(ex.state())) {
             throw new BusinessException(ErrorCode.CONFLICT, "Report can only be generated after exercise ends");
         }

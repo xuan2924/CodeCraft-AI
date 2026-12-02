@@ -273,7 +273,6 @@ public class ExerciseService {
             .param(exerciseId)
             .update();
         AppConfig.afterCommit(() -> {
-            redis.releaseControl(exerciseId);
             redis.enqueueReport(exerciseId, user.userId());
             controlBus.send(exerciseId, "EXERCISE_ENDED", Map.of());
             sseHub.broadcast(exerciseId, "exercise_state", Map.of("state", "ENDED", "stage", ex.stage(), "reportState", "QUEUED"));
@@ -282,8 +281,9 @@ public class ExerciseService {
     }
 
     @Transactional
-    public void delete(UserSession user, UUID exerciseId) {
+    public void delete(UserSession user, UUID exerciseId, String controlToken) {
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
+        redis.verifyControl(exerciseId, user.userId(), controlToken);
         jdbc.sql("DELETE FROM exercises WHERE id = ? AND user_id = ?").params(exerciseId, user.userId()).update();
         AppConfig.afterCommit(() -> {
             redis.releaseControl(exerciseId);
@@ -296,8 +296,9 @@ public class ExerciseService {
         });
     }
 
-    public ExerciseView updateSettings(UserSession user, UUID exerciseId, UpdateSettingsRequest req) {
+    public ExerciseView updateSettings(UserSession user, UUID exerciseId, String controlToken, UpdateSettingsRequest req) {
         ExerciseView ex = requireOwned(user.userId(), exerciseId);
+        redis.verifyControl(exerciseId, user.userId(), controlToken);
         UUID modelId = req.selectedModelId() != null ? req.selectedModelId() : ex.selectedModelId();
         String mode = req.approvalMode() != null
             ? ("ASK".equalsIgnoreCase(req.approvalMode()) ? "ASK" : "AUTO")
@@ -317,8 +318,14 @@ public class ExerciseService {
     }
 
     public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId) {
+        return takeoverControl(user, exerciseId, null);
+    }
+
+    public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId, Long expectedGeneration) {
         requireOwned(user.userId(), exerciseId);
-        var lease = redis.takeoverControl(exerciseId, user.userId());
+        var lease = expectedGeneration != null
+            ? redis.takeoverControl(exerciseId, user.userId(), expectedGeneration)
+            : redis.takeoverControl(exerciseId, user.userId());
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
         controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());
