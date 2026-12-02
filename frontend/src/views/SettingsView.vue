@@ -5,10 +5,10 @@ import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 import { reactive, ref } from 'vue';
 import AppHeader from '@/components/AppHeader.vue';
 import { authApi, modelApi, skillApi } from '@/lib/api';
+import { meQueryOptions } from '@/lib/auth';
 import type { ModelProtocol, TestConnectionResult } from '@/lib/types';
-import { useAuthStore } from '@/stores/auth';
 
-const auth = useAuthStore();
+const { data: me } = useQuery(meQueryOptions);
 const qc = useQueryClient();
 const notice = ref('');
 const testResult = ref<Record<string, TestConnectionResult>>({});
@@ -19,12 +19,12 @@ const { data: skills } = useQuery({ queryKey: ['skills'], queryFn: skillApi.list
 const { data: platformModels } = useQuery({
   queryKey: ['platform-models'],
   queryFn: modelApi.listPlatform,
-  enabled: () => auth.user?.role === 'ADMIN',
+  enabled: () => me.value?.role === 'ADMIN',
 });
 const { data: users } = useQuery({
   queryKey: ['admin-users'],
   queryFn: authApi.listUsers,
-  enabled: () => auth.user?.role === 'ADMIN',
+  enabled: () => me.value?.role === 'ADMIN',
 });
 
 const modelForm = reactive({
@@ -135,14 +135,14 @@ async function addUser() {
             渐进式 Skills
           </TabsTrigger>
           <TabsTrigger
-            v-if="auth.user?.role === 'ADMIN'"
+            v-if="me?.role === 'ADMIN'"
             value="platform"
             class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
           >
             平台角色模型
           </TabsTrigger>
           <TabsTrigger
-            v-if="auth.user?.role === 'ADMIN'"
+            v-if="me?.role === 'ADMIN'"
             value="users"
             class="rounded-md px-3 py-1.5 text-slate-400 data-[state=active]:bg-slate-800 data-[state=active]:text-white"
           >
@@ -344,7 +344,7 @@ async function addUser() {
         </TabsContent>
 
         <TabsContent
-          v-if="auth.user?.role === 'ADMIN'"
+          v-if="me?.role === 'ADMIN'"
           value="platform"
           class="space-y-4 text-xs"
         >
@@ -382,7 +382,7 @@ async function addUser() {
         </TabsContent>
 
         <TabsContent
-          v-if="auth.user?.role === 'ADMIN'"
+          v-if="me?.role === 'ADMIN'"
           value="users"
           class="space-y-4 text-xs"
         >

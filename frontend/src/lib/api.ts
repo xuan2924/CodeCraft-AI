@@ -42,6 +42,36 @@ interface RequestOpts {
   signal?: AbortSignal;
 }
 
+const INVALID_RESPONSE = 'INVALID_RESPONSE';
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validates the response envelope at the network boundary; returns null for malformed JSON/shape. */
+function parseEnvelope(text: string): ApiEnvelope<unknown> | null {
+  if (!text) {
+    return null;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObject(raw)) {
+    return null;
+  }
+  const { code, message, data, traceId } = raw;
+  if (typeof code !== 'string' || typeof message !== 'string' || !('data' in raw)) {
+    return null;
+  }
+  if (traceId !== undefined && typeof traceId !== 'string') {
+    return null;
+  }
+  return { code, message, data, traceId };
+}
+
 async function request<T>(url: string, opts: RequestOpts = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) {
@@ -58,16 +88,22 @@ async function request<T>(url: string, opts: RequestOpts = {}): Promise<T> {
     signal: opts.signal,
   });
   const text = await res.text();
-  let parsed: ApiEnvelope<T> | null = null;
-  try {
-    parsed = text ? (JSON.parse(text) as ApiEnvelope<T>) : null;
-  } catch {
-    // non-json error
-  }
+  const envelope = parseEnvelope(text);
   if (!res.ok) {
-    throw new ApiError(res.status, parsed?.code ?? 'HTTP_ERROR', parsed?.message ?? (text || res.statusText));
+    throw new ApiError(
+      res.status,
+      envelope?.code ?? 'HTTP_ERROR',
+      envelope?.message ?? (text || res.statusText),
+    );
   }
-  return (parsed?.data ?? (undefined as T));
+  if (!envelope) {
+    throw new ApiError(res.status, INVALID_RESPONSE, 'Malformed API response envelope');
+  }
+  if (envelope.code !== 'OK') {
+    throw new ApiError(res.status, envelope.code, envelope.message);
+  }
+  // The envelope is validated above; the payload shape is owned by the backend HTTP contract.
+  return envelope.data as T;
 }
 
 export const authApi = {

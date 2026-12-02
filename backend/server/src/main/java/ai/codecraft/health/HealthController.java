@@ -1,5 +1,6 @@
-package ai.codecraft.common;
+package ai.codecraft.health;
 
+import ai.codecraft.common.ApiResponse;
 import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.sandbox.SandboxRouter;
 import java.time.Instant;

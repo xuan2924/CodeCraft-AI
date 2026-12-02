@@ -2,7 +2,7 @@
 
 ## 架构与数据边界
 
-- **扁平包与单向依赖**：代码按领域放在 `ai.codecraft.{auth,common,copilot,exercise,model,redis,sandbox,skill,ai}`；跨包调用走公开 Service，不直接读写别家内部表。
+- **扁平包与单向依赖**：代码按领域放在 `ai.codecraft.{ai,auth,common,copilot,exercise,health,model,redis,sandbox,skill}`；跨包调用走公开 Service，不直接读写别家内部表。
 - **持久化**：使用 Spring `JdbcClient` + 手写 SQL 与行映射；不引入 ORM。SQL 参数化，动态排序走白名单，集合读写防 N+1。
 - **Schema**：Flyway 基线为单文件 `V1__init.sql`；已发布迁移不可篡改，新增迁移只追加。物理外键是现行契约；CASCADE 仅用于严格归属父聚合且无独立审计价值的子表，账单/审计引用默认用 `SET NULL`/`RESTRICT`（`llm_usage_logs.user_id` 是已确认例外：随用户删除，隐私优先，见 ADR-0009）；无触发器。每条级联边界由 `SchemaCascadeIntegrationTest` 在真实 PG17 验证。
 - **契约唯一来源**：Protobuf 是跨端生成代码的唯一来源，删除字段保留编号不复用；应用配置集中绑定到 `@ConfigurationProperties`，不在业务代码散落读取环境变量。
