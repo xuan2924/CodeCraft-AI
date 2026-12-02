@@ -4,7 +4,7 @@
 
 ## 基线与环境
 
-- **代码基线**：`e24fb07`（`feat/refactor-v3-fixes` 合入票 12–34 后的集成 tip；文档收口提交不改变被测代码）。
+- **代码基线**：`3c33fe3`（`feat/refactor-v3-fixes` 的最终 tip；包含票 12–35 与双轴复审修复，后续仅允许台账/文档改动）。
 - **运行环境**：Windows 11；JDK 21.0.11（Temurin）；Go 1.26.5（windows/amd64）；Node 24.9.0；npm 11.6.0；Docker 29.4.0（Linux containers）；Vitest 4.1.12。
 - **数据库**：Java 集成测试使用 Testcontainers 启动的真实 PostgreSQL 17.12。
 
@@ -12,10 +12,10 @@
 
 | 项目 | 命令 | 结果 | 证据路径/说明 |
 |---|---|---|---|
-| Java 单测与 Checkstyle | `cd backend/server && ./mvnw test` | **PASS**；140 tests，0 failures，0 errors，0 skipped；BUILD SUCCESS | `backend/server/target/surefire-reports/`；含 `SchemaCascadeIntegrationTest` 9 项，连接真实 PostgreSQL 17.12 |
+| Java 单测与 Checkstyle | `cd backend/server && ./mvnw test` | **PASS**；145 tests，0 failures，0 errors，0 skipped；BUILD SUCCESS | `backend/server/target/surefire-reports/`；含 `SchemaCascadeIntegrationTest` 11 项，连接真实 PostgreSQL 17.12；V3 追加迁移承接约束，失败代理用量以 protocol `UNKNOWN` 落库并有真实 PG17 断言 |
 | Go 单测 | `cd backend/sandbox && go test -count=1 ./...` | **PASS**；`cmd/sandbox`、`internal/runner`、`internal/server`、`internal/workspace` 全部通过 | 控制台输出；`internal/runner` 中真实 Docker 用例默认跳过 |
 | Go 静态检查 | `cd backend/sandbox && go vet ./...` | **PASS**（exit 0，无输出） | 控制台输出 |
-| 真实 Docker 隔离 | `cd backend/sandbox && CODECRAFT_REAL_DOCKER_TEST=1 go test -count=1 -run TestRealDockerDevContainerGitIsolationAndInternalNetwork -v ./internal/runner` | **PASS**（2.17s）：`/workspace/.git` 不存在；PG/Redis/Java/公网探测全部 `BLOCKED` | 控制台输出；使用本机 `codecraft-runner:latest` |
+| 真实 Docker 隔离 | `cd backend/sandbox && CODECRAFT_REAL_DOCKER_TEST=1 go test -count=1 -run TestRealDockerDevContainerGitIsolationAndInternalNetwork -v ./internal/runner` | **PASS**（复审修复后复跑，2.52s）：`/workspace/.git` 不存在；PG/Redis/Java/公网探测全部 `BLOCKED` | 控制台输出；使用本机 `codecraft-runner:latest` |
 | 前端类型检查 | `cd frontend && npm run typecheck` | **PASS** | `vue-tsc --noEmit` |
 | 前端 Lint | `cd frontend && npm run lint` | **PASS** | `eslint .` |
 | 前端单测 | `cd frontend && npm run test:unit` | **PASS**；16 个测试文件、72 个用例 | Vitest 控制台输出 |
@@ -46,6 +46,7 @@
 | Go `-race` | **未测** | 本机 Windows/MinGW 运行时与 Go race 运行时冲突，`go test -race ./...` 退出 `0xc0000139`（票 22 已记录的环境问题） | 在 Linux/CGO 环境或容器中执行 `cd backend/sandbox && go test -race ./...` |
 | `node scripts/generate-proto.mjs` | **未测** | 本机没有 `protoc`/Go 插件；CI 已移除生成步骤，Go 绑定作为提交产物存在 | 安装 `protoc`、`protoc-gen-go`、`protoc-gen-go-grpc` 后运行；Java stub 由 Maven 编译期生成 |
 | GitHub Actions 真实运行 | **未测** | 本次只在本地执行，未触发远端 workflow | 推送分支后观察 `.github/workflows/tracer.yml` 与 `docs.yml` |
+| 最终 `--quick --build` 全量复跑 | **未完成** | 复审修复后启动的全量门禁在 Java 阶段因宿主内存不足被运行环境中止；同树的 Java 145 项、Go 全部包与 `vet`、前端 72 项、`--docs` 已分别通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
 | 完整 `node scripts/dev.mjs` 全栈 | **未测** | 会在宿主机启动 PostgreSQL/Redis 与长驻 Go/Java/Vite；本次只做模块级验证 | 配置未跟踪 `.env` 后运行 `node scripts/dev.mjs` |
 
 ## 复现约定
