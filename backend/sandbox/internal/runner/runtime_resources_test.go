@@ -33,6 +33,9 @@ func TestDynamicRuntimeContainerResourcesFromProblemJSON(t *testing.T) {
 
 	pool := &DockerPool{
 		cfg: Config{
+			ProblemsDir: problemsDir,
+			RunnerImage: "codecraft-runner:test",
+			DevImage:    "codecraft-dev:test",
 			LookupRuntime: func(problemID string) (RuntimeLimits, bool) {
 				spec, ok := wsMgr.Problem(problemID)
 				if !ok {
@@ -47,18 +50,22 @@ func TestDynamicRuntimeContainerResourcesFromProblemJSON(t *testing.T) {
 		},
 	}
 
-	// 1. Custom problem.json runtime applies to both test and dev containers
-	for _, kind := range []string{"test", "dev"} {
-		res := pool.containerResources("heavy-prob", kind)
-		if res.NanoCPUs != 2_000_000_000 {
-			t.Fatalf("%s NanoCPUs: want 2000000000, got %d", kind, res.NanoCPUs)
+	// 1. Custom problem.json runtime applies to both test and dev container specs
+	_, testHost, err := pool.buildTestContainerSpecForProblem("ex-1", "heavy-prob", t.TempDir())
+	if err != nil {
+		t.Fatalf("buildTestContainerSpecForProblem failed: %v", err)
+	}
+	_, devHost := pool.buildDevContainerSpecForProblem("ex-1", "heavy-prob", t.TempDir(), t.TempDir(), t.TempDir())
+	for kind, res := range map[string]int64{"test": testHost.Memory, "dev": devHost.Memory} {
+		if res != 1536*1024*1024 {
+			t.Fatalf("%s Memory: want %d, got %d", kind, int64(1536*1024*1024), res)
 		}
-		if res.Memory != 1536*1024*1024 {
-			t.Fatalf("%s Memory: want %d, got %d", kind, int64(1536*1024*1024), res.Memory)
-		}
-		if res.PidsLimit == nil || *res.PidsLimit != 320 {
-			t.Fatalf("%s PidsLimit: want 320, got %v", kind, res.PidsLimit)
-		}
+	}
+	if testHost.NanoCPUs != 2_000_000_000 || testHost.PidsLimit == nil || *testHost.PidsLimit != 320 {
+		t.Fatalf("test spec resources mismatch: %+v", testHost.Resources)
+	}
+	if devHost.NanoCPUs != 2_000_000_000 || devHost.PidsLimit == nil || *devHost.PidsLimit != 320 {
+		t.Fatalf("dev spec resources mismatch: %+v", devHost.Resources)
 	}
 
 	// 2. Fractional CPU & smaller memory/pids honored
