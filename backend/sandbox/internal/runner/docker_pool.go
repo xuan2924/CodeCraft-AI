@@ -391,7 +391,7 @@ func (p *DockerPool) ensureDevContainer(ctx context.Context, exerciseID, wsDir s
 	resp, err := p.cli.ContainerCreate(ctx,
 		&container.Config{
 			Image:      p.cfg.RunnerImage,
-			Cmd:        []string{"sleep", "infinity"},
+			Cmd:        devContainerEntrypointCmd(),
 			WorkingDir: "/workspace",
 			Labels: map[string]string{
 				labelManaged:  "true",
@@ -611,8 +611,75 @@ func waitForSocket(ctx context.Context, sockPath string, maxWait time.Duration) 
 
 const (
 	containerProxySockPath = "/run/codecraft/proxy.sock"
-	containerProxyBaseURL  = "http://127.0.0.1:18080"
+	containerProxyHTTPPort = "18080"
+	containerProxyBaseURL  = "http://127.0.0.1:" + containerProxyHTTPPort
 )
+
+const devProxyRelayJavaSource = `import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+
+public class ProxyRelay {
+  public static void main(String[] args) throws Exception {
+    int port = args.length > 0 ? Integer.parseInt(args[0]) : 18080;
+    String sock = args.length > 1 ? args[1] : "/run/codecraft/proxy.sock";
+    var uds = UnixDomainSocketAddress.of(sock);
+    var ss = ServerSocketChannel.open();
+    ss.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+    while (true) {
+      SocketChannel client = ss.accept();
+      Thread.startVirtualThread(() -> handle(client, uds));
+    }
+  }
+
+  static void handle(SocketChannel client, UnixDomainSocketAddress uds) {
+    try (client; SocketChannel upstream = SocketChannel.open(uds)) {
+      Thread reqPump = Thread.startVirtualThread(() -> {
+        try {
+          pump(client, upstream);
+          upstream.shutdownOutput();
+        } catch (IOException ignored) {
+          closeQuiet(upstream);
+        }
+      });
+      pump(upstream, client);
+      closeQuiet(client);
+      reqPump.join();
+    } catch (Exception ignored) {
+    }
+  }
+
+  static void pump(SocketChannel src, SocketChannel dst) throws IOException {
+    ByteBuffer buf = ByteBuffer.allocate(8192);
+    while (src.read(buf) != -1) {
+      buf.flip();
+      while (buf.hasRemaining()) {
+        dst.write(buf);
+      }
+      buf.clear();
+    }
+  }
+
+  static void closeQuiet(SocketChannel ch) {
+    try { ch.close(); } catch (IOException ignored) {}
+  }
+}`
+
+func devContainerEntrypointCmd() []string {
+	script := fmt.Sprintf(
+		"if command -v java >/dev/null 2>&1; then\n"+
+			"  cat <<'EOF' > /tmp/ProxyRelay.java\n%s\nEOF\n"+
+			"  java -Xmx64m /tmp/ProxyRelay.java %s %s >/tmp/proxy-relay.log 2>&1 &\n"+
+			"fi\n"+
+			"exec sleep infinity",
+		devProxyRelayJavaSource, containerProxyHTTPPort, containerProxySockPath,
+	)
+	return []string{"sh", "-c", script}
+}
 
 // devContainerEnv constructs container exec environment variables for the Host LLM Proxy.
 // Real provider API keys never enter containers; only the short-lived HMAC proxyToken is injected.

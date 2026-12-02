@@ -3,13 +3,17 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -19,6 +23,17 @@ const (
 	// Independent RFC 2104 HMAC-SHA256 base64url vector verified identically in Java LlmProxyBindingAndLimitsTest.
 	expectedExerciseASig = "g8dGMBrt4-L0QRy5gr0_P0ZXoH1z9ZJU-SEQ6iUkKeE"
 )
+
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	// Keep Unix domain socket path well below the 108-byte sockaddr_un limit on Windows and Linux.
+	dir, err := os.MkdirTemp("", "ccpb-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
 func udsClient(sockPath string) *http.Client {
 	return &http.Client{
@@ -39,7 +54,7 @@ func TestSignBridgeExerciseMatchesCrossLanguageVector(t *testing.T) {
 }
 
 func TestStartProxyBridgeRequiresExerciseID(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "proxy.sock")
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
 	if _, err := StartProxyBridge(sockPath, "http://127.0.0.1:8080", "  ", testRPCKey); err == nil {
 		t.Fatalf("expected error when exerciseID is empty")
 	}
@@ -58,7 +73,7 @@ func TestProxyBridgeInjectsBoundExerciseIdAndPreventsSpoofing(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	sockPath := filepath.Join(t.TempDir(), "proxy.sock")
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
 	bridge, err := StartProxyBridge(sockPath, upstream.URL, testExerciseA, testRPCKey)
 	if err != nil {
 		t.Fatalf("start bridge: %v", err)
@@ -106,7 +121,7 @@ func TestProxyBridgeBodyLimits20KB20MBAndOver32MB(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	sockPath := filepath.Join(t.TempDir(), "proxy.sock")
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
 	bridge, err := StartProxyBridge(sockPath, upstream.URL, testExerciseA, testRPCKey)
 	if err != nil {
 		t.Fatalf("start bridge: %v", err)
@@ -196,5 +211,82 @@ func TestDevContainerEnvExposesProxyUrlsWithoutRawKey(t *testing.T) {
 		if strings.HasPrefix(kv, "OPENAI_") || strings.HasPrefix(kv, "ANTHROPIC_") || strings.HasPrefix(kv, "CODECRAFT_LLM_PROXY_TOKEN=") {
 			t.Fatalf("unexpected proxy credential/base var when proxyToken is empty: %q", kv)
 		}
+	}
+}
+
+func TestDevContainerProxyRelayForwardsHTTPToUDS(t *testing.T) {
+	if _, err := exec.LookPath("java"); err != nil {
+		t.Skip("java not available on PATH")
+	}
+
+	var gotPath, gotExID, gotSig string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotExID = r.Header.Get(bridgeExerciseHeader)
+		gotSig = r.Header.Get(bridgeSignatureHeader)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"relayed":true}`))
+	}))
+	defer upstream.Close()
+
+	sockPath := filepath.Join(shortSocketDir(t), "proxy.sock")
+	bridge, err := StartProxyBridge(sockPath, upstream.URL, testExerciseA, testRPCKey)
+	if err != nil {
+		t.Fatalf("start bridge: %v", err)
+	}
+	defer bridge.Close()
+
+	// Pick an ephemeral loopback port for the relay process.
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick port: %v", err)
+	}
+	port := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	relayFile := filepath.Join(t.TempDir(), "ProxyRelay.java")
+	if err := os.WriteFile(relayFile, []byte(devProxyRelayJavaSource), 0o600); err != nil {
+		t.Fatalf("write relay source: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "java", "-Xmx64m", relayFile, fmt.Sprintf("%d", port), sockPath)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start java relay: %v", err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+
+	// Verify entrypoint command embeds relay setup and sleep fallback without exposing raw keys.
+	entry := devContainerEntrypointCmd()
+	if len(entry) != 3 || entry[0] != "sh" || !strings.Contains(entry[2], "18080") || !strings.Contains(entry[2], containerProxySockPath) {
+		t.Fatalf("unexpected devContainerEntrypointCmd: %v", entry)
+	}
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	var resp *http.Response
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4.1-mini"}`))
+		req.Header.Set("Authorization", "Bearer short-token")
+		resp, err = (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		if err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("HTTP->UDS relay request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != `{"relayed":true}` {
+		t.Fatalf("unexpected relayed response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if gotPath != "/internal/llm-proxy/v1/chat/completions" || gotExID != testExerciseA || gotSig != expectedExerciseASig {
+		t.Fatalf("unexpected upstream headers/path: path=%q ex=%q sig=%q", gotPath, gotExID, gotSig)
 	}
 }

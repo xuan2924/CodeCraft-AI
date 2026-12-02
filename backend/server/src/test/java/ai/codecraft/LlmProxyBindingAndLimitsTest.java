@@ -56,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -270,7 +271,7 @@ class LlmProxyBindingAndLimitsTest {
                 .content(body20Mb))
             .andExpect(status().isOk());
 
-        // >32MB rejected with 413 and recorded in llm_usage_logs
+        // >32MB with explicit Content-Length -> 413 and recorded in llm_usage_logs
         byte[] bodyOver32Mb = new byte[32 * 1024 * 1024 + 1];
         mvc.perform(post("/internal/llm-proxy/v1/chat/completions")
                 .header("Authorization", "Bearer " + token)
@@ -280,11 +281,27 @@ class LlmProxyBindingAndLimitsTest {
                 .content(bodyOver32Mb))
             .andExpect(status().isPayloadTooLarge());
 
+        // >32MB chunked (unknown Content-Length == -1) -> 413 via streaming readBoundedBody
+        mvc.perform(servletContext -> {
+            MockHttpServletRequest req = new MockHttpServletRequest(servletContext, "POST", "/internal/llm-proxy/v1/chat/completions") {
+                @Override
+                public long getContentLengthLong() {
+                    return -1L;
+                }
+            };
+            req.addHeader("Authorization", "Bearer " + token);
+            req.addHeader(ProxyTokenService.BRIDGE_EXERCISE_HEADER, EXERCISE_A.toString());
+            req.addHeader(ProxyTokenService.BRIDGE_SIGNATURE_HEADER, sigForA);
+            req.setContentType("application/json");
+            req.setContent(bodyOver32Mb);
+            return req;
+        }).andExpect(status().isPayloadTooLarge());
+
         ArgumentCaptor<String> statusCaptor = ArgumentCaptor.forClass(String.class);
-        verify(configSvc, times(3)).recordUsage(
+        verify(configSvc, times(4)).recordUsage(
             eq(USER_ID), eq(EXERCISE_A), eq("PROXY"), eq(target),
             anyInt(), anyInt(), anyInt(), anyLong(), statusCaptor.capture());
-        assertThat(statusCaptor.getAllValues()).containsExactly("OK", "OK", "PAYLOAD_TOO_LARGE");
+        assertThat(statusCaptor.getAllValues()).containsExactly("OK", "OK", "PAYLOAD_TOO_LARGE", "PAYLOAD_TOO_LARGE");
     }
 
     @Test
@@ -434,6 +451,29 @@ class LlmProxyBindingAndLimitsTest {
             eq(USER_ID), eq(EXERCISE_A), eq("PROXY"), eq(okTarget),
             anyInt(), anyInt(), anyInt(), anyLong(), statusCaptor.capture());
         assertThat(statusCaptor.getValue()).isEqualTo("STREAM_ERROR").isNotEqualTo("OK");
+
+        // Stream failure before first chunk -> 502 MODEL_UNAVAILABLE and still recorded as STREAM_ERROR
+        InputStream immediateFailStream = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("upstream closed before first byte");
+            }
+        };
+        HttpResponse<InputStream> immediateRes = okStreamResponse(immediateFailStream);
+        when(http.send(any(HttpRequest.class), anyStreamHandler())).thenReturn(immediateRes);
+        localMvc.perform(post("/internal/llm-proxy/v1/chat/completions")
+                .header("Authorization", "Bearer " + token)
+                .header(ProxyTokenService.BRIDGE_EXERCISE_HEADER, EXERCISE_A.toString())
+                .header(ProxyTokenService.BRIDGE_SIGNATURE_HEADER, sigForA)
+                .contentType("application/json")
+                .content("{}"))
+            .andExpect(status().isBadGateway());
+
+        ArgumentCaptor<String> statusCaptor2 = ArgumentCaptor.forClass(String.class);
+        verify(streamConfigSvc, times(2)).recordUsage(
+            eq(USER_ID), eq(EXERCISE_A), eq("PROXY"), eq(okTarget),
+            anyInt(), anyInt(), anyInt(), anyLong(), statusCaptor2.capture());
+        assertThat(statusCaptor2.getAllValues()).containsExactly("STREAM_ERROR", "STREAM_ERROR");
     }
 
     @Test
