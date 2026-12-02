@@ -23,6 +23,7 @@ func main() {
 	dataDir := envOr("SANDBOX_DATA_DIR", ".sandbox-data")
 	problemsDir := envOr("PROBLEMS_DIR", "problems")
 	runnerImage := envOr("SANDBOX_RUNNER_IMAGE", "codecraft-runner:latest")
+	devImage := envOr("SANDBOX_DEV_IMAGE", runnerImage)
 	internalNet := envOr("SANDBOX_INTERNAL_NETWORK", "codecraft_sandbox_internal")
 	javaInternalURL := envOr("JAVA_INTERNAL_URL", "http://127.0.0.1:8080")
 	rpcKey := os.Getenv("SANDBOX_RPC_KEY")
@@ -37,10 +38,23 @@ func main() {
 	ctx := context.Background()
 	pool, err := runner.NewDockerPool(ctx, runner.Config{
 		DataDir:         dataDir,
+		ProblemsDir:     problemsDir,
 		RunnerImage:     runnerImage,
+		DevImage:        devImage,
 		InternalNetwork: internalNet,
 		JavaInternalURL: javaInternalURL,
 		MaxContainers:   maxContainers,
+		LookupRuntime: func(problemID string) (runner.RuntimeLimits, bool) {
+			spec, ok := wsMgr.Problem(problemID)
+			if !ok {
+				return runner.RuntimeLimits{}, false
+			}
+			return runner.RuntimeLimits{
+				CPUs:      spec.Runtime.CPUs,
+				MemoryMiB: int64(spec.Runtime.MemoryMiB),
+				PIDs:      int64(spec.Runtime.PIDs),
+			}, true
+		},
 	})
 	if err != nil {
 		log.Fatalf("init docker pool: %v", err)

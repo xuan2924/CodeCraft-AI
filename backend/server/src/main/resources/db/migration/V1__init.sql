@@ -190,6 +190,8 @@ CREATE TABLE llm_usage_logs (
     id uuid PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     exercise_id uuid REFERENCES exercises(id) ON DELETE SET NULL,
+    model_config_id uuid REFERENCES model_configs(id) ON DELETE SET NULL,
+    scope text NOT NULL DEFAULT 'PERSONAL' CHECK (scope IN ('PERSONAL', 'PLATFORM')),
     source text NOT NULL CHECK (source IN ('COPILOT', 'SUBAGENT', 'BTW', 'COMPACTION', 'INTERVIEWER', 'EVALUATOR', 'PROXY', 'TEST')),
     model_id text NOT NULL,
     protocol text NOT NULL,
@@ -200,5 +202,6 @@ CREATE TABLE llm_usage_logs (
     status text NOT NULL DEFAULT 'OK',
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_llm_usage_user ON llm_usage_logs(user_id, created_at DESC);
+CREATE INDEX idx_llm_usage_user ON llm_usage_logs(user_id, scope, created_at DESC);
 CREATE INDEX idx_llm_usage_exercise ON llm_usage_logs(exercise_id, created_at DESC) WHERE exercise_id IS NOT NULL;
+CREATE INDEX idx_llm_usage_scope ON llm_usage_logs(scope, model_config_id, created_at DESC);
