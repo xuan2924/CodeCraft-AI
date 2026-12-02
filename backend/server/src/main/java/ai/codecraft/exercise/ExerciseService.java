@@ -317,10 +317,15 @@ public class ExerciseService {
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());
     }
 
+    public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId) {
+        return takeoverControl(user, exerciseId, null);
+    }
+
     public ControlLeaseView takeoverControl(UserSession user, UUID exerciseId, Long expectedGeneration) {
         requireOwned(user.userId(), exerciseId);
-        long expected = expectedGeneration != null ? expectedGeneration : redis.currentGeneration(exerciseId);
-        var lease = redis.takeoverControl(exerciseId, user.userId(), expected);
+        var lease = expectedGeneration != null
+            ? redis.takeoverControl(exerciseId, user.userId(), expectedGeneration)
+            : redis.takeoverControl(exerciseId, user.userId());
         sseHub.broadcast(exerciseId, "control_changed", Map.of("generation", lease.generation()));
         controlBus.send(exerciseId, "CONTROL_TAKEN", Map.of("generation", lease.generation()));
         return new ControlLeaseView(lease.status(), lease.token(), lease.generation());

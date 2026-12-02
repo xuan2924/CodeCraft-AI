@@ -416,8 +416,15 @@ class TabControlCasAndStaleTest {
         ObjectMapper mapper = new ObjectMapper();
         ExecutorService direct = Executors.newVirtualThreadPerTaskExecutor();
 
+        AppProperties props = new AppProperties(
+            "http://localhost:5173", "problems", "", true, "admin", "admin12345",
+            new AppProperties.Sandbox("default@127.0.0.1:9090", "key"),
+            new AppProperties.Proxy(Duration.ofMinutes(30), "secret"),
+            new AppProperties.Llm(Duration.ofSeconds(10), Duration.ofSeconds(60), 8),
+            new AppProperties.Copilot(20, 8, "", "https://api.tavily.com", Duration.ofSeconds(10)));
+
         ExerciseService exerciseService = spy(new ExerciseService(
-            jdbc, problems, sandbox, redis, sseHub, modelConfigs, proxyTokens, direct, mapper));
+            jdbc, problems, sandbox, redis, sseHub, modelConfigs, proxyTokens, direct, mapper, props));
         AtomicReference<ExerciseView> currentEx = new AtomicReference<>(activeEx);
         doAnswer(inv -> currentEx.get()).when(exerciseService).requireOwned(userId, exerciseId);
 
@@ -433,13 +440,6 @@ class TabControlCasAndStaleTest {
             "http://127.0.0.1:11434/v1", "gpt-4o", "sk-test", 128000, 4096, false, null, null, 0.2);
         when(modelConfigs.resolveDefaultPersonal(userId)).thenReturn(Optional.of(target));
         when(modelConfigs.resolvePlatformRole("INTERVIEWER")).thenReturn(target);
-
-        AppProperties props = new AppProperties(
-            "http://localhost:5173", "problems", "", true, "admin", "admin12345",
-            new AppProperties.Sandbox("default@127.0.0.1:9090", "key"),
-            new AppProperties.Proxy(Duration.ofMinutes(30), "secret"),
-            new AppProperties.Llm(Duration.ofSeconds(10), Duration.ofSeconds(60), 8),
-            new AppProperties.Copilot(20, 8, "", "https://api.tavily.com", Duration.ofSeconds(10)));
 
         CopilotAgentLoop agentLoop = new CopilotAgentLoop(
             copilotStore, mock(CopilotTools.class), exerciseService, problems,
