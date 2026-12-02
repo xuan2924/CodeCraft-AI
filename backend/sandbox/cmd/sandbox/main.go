@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -27,7 +28,10 @@ func main() {
 	internalNet := envOr("SANDBOX_INTERNAL_NETWORK", "codecraft_sandbox_internal")
 	javaInternalURL := envOr("JAVA_INTERNAL_URL", "http://127.0.0.1:8080")
 	rpcKey := os.Getenv("SANDBOX_RPC_KEY")
-	maxContainers, _ := strconv.Atoi(envOr("SANDBOX_MAX_CONTAINERS", "16"))
+	maxContainers, err := parsePositiveInt(envOr("SANDBOX_MAX_CONTAINERS", "16"))
+	if err != nil {
+		log.Fatalf("invalid SANDBOX_MAX_CONTAINERS: %v", err)
+	}
 
 	wsMgr, err := workspace.NewManager(dataDir, problemsDir)
 	if err != nil {
@@ -105,4 +109,15 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func parsePositiveInt(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse %q: %w", value, err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("must be positive: %d", n)
+	}
+	return n, nil
 }

@@ -52,6 +52,12 @@ const { data: personalModels } = useQuery({
 });
 
 let sseSub: SseSubscription | null = null;
+let disposed = false;
+let loadController: AbortController | null = null;
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
 
 const isCopilotRunning = computed(() => {
   const tasks = store.copilotDetail?.tasks ?? [];
@@ -95,33 +101,41 @@ const canMutate = computed(
 
 async function loadAll(signal?: AbortSignal) {
   const snap = await exerciseApi.snapshot(exerciseId.value, signal);
+  if (disposed || signal?.aborted) return;
   store.snapshot = snap;
   if (!store.openFilePath) {
     const firstJava = snap.files.paths.find((p) => p.endsWith('.java')) ?? snap.files.paths[0];
     if (firstJava) {
-      await store.openFile(firstJava);
+      await store.openFile(firstJava, signal);
+      if (disposed || signal?.aborted) return;
     }
   }
   const [convs, ims, rep] = await Promise.all([
-    copilotApi.listConversations(exerciseId.value),
-    aiApi.listInterviewer(exerciseId.value),
-    aiApi.getReport(exerciseId.value),
+    copilotApi.listConversations(exerciseId.value, signal),
+    aiApi.listInterviewer(exerciseId.value, signal),
+    aiApi.getReport(exerciseId.value, signal),
   ]);
+  if (disposed || signal?.aborted) return;
   conversations.value = convs;
   store.interviewerMessages = ims;
   store.report = rep;
   const activeId = store.activeConversationId || convs[0]?.id;
   if (activeId) {
     store.activeConversationId = activeId;
-    store.copilotDetail = await copilotApi.detail(exerciseId.value, activeId, signal);
+    const detail = await copilotApi.detail(exerciseId.value, activeId, signal);
+    if (disposed || signal?.aborted) return;
+    store.copilotDetail = detail;
   }
 }
 
 onMounted(async () => {
   store.reset(exerciseId.value);
+  loadController = new AbortController();
   try {
     await store.acquireControl();
-    await loadAll();
+    if (disposed) return;
+    await loadAll(loadController.signal);
+    if (disposed || loadController.signal.aborted) return;
     sseSub = connectExerciseSse(
       exerciseId.value,
       (st) => {
@@ -129,18 +143,32 @@ onMounted(async () => {
       },
       (type, data) => store.applySseEvent(type, data),
       (signal) => {
-        void loadAll(signal);
+        void loadAll(signal).catch((err: unknown) => {
+          if (disposed || isAbortError(err)) return;
+          actionError.value = err instanceof Error ? err.message : '刷新工作区失败';
+        });
       },
     );
+    // Guard the tiny window where unmount ran between the check above and connect returning.
+    if (disposed) {
+      sseSub.close();
+      sseSub = null;
+    }
   } catch (err) {
-    actionError.value = err instanceof Error ? err.message : '加载工作区失败';
+    if (!disposed && !isAbortError(err)) {
+      actionError.value = err instanceof Error ? err.message : '加载工作区失败';
+    }
   } finally {
-    loading.value = false;
+    if (!disposed) loading.value = false;
   }
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  loadController?.abort();
+  loadController = null;
   sseSub?.close();
+  sseSub = null;
 });
 
 async function runWrite<T>(fallback: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -160,6 +188,14 @@ async function handleTakeover() {
   } catch (err) {
     actionError.value = err instanceof Error ? err.message : '接管控制权失败';
   }
+}
+
+async function handleOpenFile(path: string) {
+  await runWrite('打开文件失败', () => store.openFile(path));
+}
+
+async function handleSaveFile() {
+  await runWrite('保存失败', () => store.saveCurrentFile());
 }
 
 async function handleStart() {
@@ -389,7 +425,7 @@ async function handleRetryReport() {
           <button
             :disabled="!store.isDirty || store.saving || !canMutate"
             class="flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-            @click="store.saveCurrentFile"
+            @click="handleSaveFile"
           >
             <Save class="h-3.5 w-3.5" /> {{ store.saving ? '保存中' : store.isDirty ? '保存*' : '已保存' }}
           </button>
@@ -491,7 +527,7 @@ async function handleRetryReport() {
                 :key="p"
                 class="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left font-mono text-[11px] transition"
                 :class="store.openFilePath === p ? 'bg-indigo-600/25 text-indigo-200' : 'text-slate-300 hover:bg-slate-800'"
-                @click="store.openFile(p)"
+                @click="handleOpenFile(p)"
               >
                 <FileCode2 class="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 <span class="truncate">{{ p }}</span>
@@ -532,7 +568,7 @@ async function handleRetryReport() {
             v-model="store.draftContent"
             :path="store.openFilePath"
             :read-only="!store.isCurrentFileEditable"
-            @save="store.saveCurrentFile"
+            @save="handleSaveFile"
           />
         </div>
 
@@ -650,6 +686,7 @@ async function handleRetryReport() {
             <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-800 bg-slate-900/50 px-2.5 py-1.5 text-[11px]">
               <select
                 :value="store.activeConversationId"
+                aria-label="Copilot 会话"
                 class="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200"
                 @change="(e) => handleSelectConversation((e.target as HTMLSelectElement).value)"
               >
@@ -671,6 +708,7 @@ async function handleRetryReport() {
               <select
                 :value="store.snapshot.exercise.selectedModelId ?? ''"
                 :disabled="store.controlStatus !== 'ACQUIRED'"
+                aria-label="Copilot 模型"
                 class="max-w-[130px] rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 disabled:opacity-40"
                 @change="(e) => handleSettingsChange((e.target as HTMLSelectElement).value || null, store.snapshot!.exercise.approvalMode)"
               >
@@ -688,6 +726,7 @@ async function handleRetryReport() {
               <select
                 :value="store.snapshot.exercise.approvalMode"
                 :disabled="store.controlStatus !== 'ACQUIRED'"
+                aria-label="Copilot 审批模式"
                 class="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 disabled:opacity-40"
                 @change="(e) => handleSettingsChange(store.snapshot!.exercise.selectedModelId, (e.target as HTMLSelectElement).value as 'AUTO' | 'ASK')"
               >

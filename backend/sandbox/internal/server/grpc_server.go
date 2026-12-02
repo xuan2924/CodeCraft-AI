@@ -80,7 +80,7 @@ func (s *Server) Health(ctx context.Context, _ *sandboxv1.HealthRequest) (*sandb
 }
 
 func (s *Server) CreateWorkspace(ctx context.Context, req *sandboxv1.CreateWorkspaceRequest) (*sandboxv1.WorkspaceSnapshot, error) {
-	snap, err := s.ws.Create(req.GetExerciseId(), req.GetProblemId())
+	snap, err := s.ws.Create(ctx, req.GetExerciseId(), req.GetProblemId())
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -89,14 +89,14 @@ func (s *Server) CreateWorkspace(ctx context.Context, req *sandboxv1.CreateWorks
 
 func (s *Server) DeleteWorkspace(ctx context.Context, req *sandboxv1.WorkspaceRef) (*sandboxv1.Empty, error) {
 	s.runner.EvictExercise(ctx, req.GetExerciseId())
-	if err := s.ws.Delete(req.GetExerciseId()); err != nil {
+	if err := s.ws.Delete(ctx, req.GetExerciseId()); err != nil {
 		return nil, mapError(err)
 	}
 	return &sandboxv1.Empty{}, nil
 }
 
 func (s *Server) GetWorkspace(ctx context.Context, req *sandboxv1.WorkspaceRef) (*sandboxv1.WorkspaceSnapshot, error) {
-	snap, err := s.ws.GetSnapshot(req.GetExerciseId())
+	snap, err := s.ws.GetSnapshot(ctx, req.GetExerciseId())
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -104,7 +104,7 @@ func (s *Server) GetWorkspace(ctx context.Context, req *sandboxv1.WorkspaceRef) 
 }
 
 func (s *Server) ReadFile(ctx context.Context, req *sandboxv1.ReadFileRequest) (*sandboxv1.ReadFileResponse, error) {
-	content, hash, rev, err := s.ws.ReadFile(req.GetExerciseId(), req.GetPath())
+	content, hash, rev, err := s.ws.ReadFile(ctx, req.GetExerciseId(), req.GetPath())
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -119,6 +119,7 @@ func (s *Server) ReadFile(ctx context.Context, req *sandboxv1.ReadFileRequest) (
 
 func (s *Server) GrepWorkspace(ctx context.Context, req *sandboxv1.GrepRequest) (*sandboxv1.GrepResponse, error) {
 	lines, rev, trunc, err := s.ws.Grep(
+		ctx,
 		req.GetExerciseId(),
 		req.GetPattern(),
 		req.GetPathPrefix(),
@@ -147,6 +148,7 @@ func (s *Server) ApplyBatch(ctx context.Context, req *sandboxv1.ApplyBatchReques
 		})
 	}
 	snap, changed, err := s.ws.ApplyBatch(
+		ctx,
 		req.GetExerciseId(),
 		req.GetExpectedRevision(),
 		req.GetFenceEpoch(),
@@ -166,7 +168,7 @@ func (s *Server) ApplyBatch(ctx context.Context, req *sandboxv1.ApplyBatchReques
 }
 
 func (s *Server) History(ctx context.Context, req *sandboxv1.HistoryRequest) (*sandboxv1.HistoryResponse, error) {
-	entries, diff, rev, err := s.ws.History(req.GetExerciseId(), req.GetLimit(), req.GetCommitHash())
+	entries, diff, rev, err := s.ws.History(ctx, req.GetExerciseId(), req.GetLimit(), req.GetCommitHash())
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -189,6 +191,7 @@ func (s *Server) History(ctx context.Context, req *sandboxv1.HistoryRequest) (*s
 
 func (s *Server) RestoreRevision(ctx context.Context, req *sandboxv1.RestoreRequest) (*sandboxv1.ApplyBatchResponse, error) {
 	snap, changed, err := s.ws.RestoreRevision(
+		ctx,
 		req.GetExerciseId(),
 		req.GetExpectedRevision(),
 		req.GetFenceEpoch(),
@@ -208,10 +211,10 @@ func (s *Server) RestoreRevision(ctx context.Context, req *sandboxv1.RestoreRequ
 }
 
 func (s *Server) RunTest(req *sandboxv1.RunTestRequest, stream grpc.ServerStreamingServer[sandboxv1.ExecutionEvent]) error {
-	if err := s.ws.VerifyFence(req.GetExerciseId(), req.GetFenceEpoch()); err != nil {
+	if err := s.ws.VerifyFence(stream.Context(), req.GetExerciseId(), req.GetFenceEpoch()); err != nil {
 		return mapError(err)
 	}
-	files, rev, err := s.ws.ReadCandidateSources(req.GetExerciseId())
+	files, rev, err := s.ws.ReadCandidateSources(stream.Context(), req.GetExerciseId())
 	if err != nil {
 		return mapError(err)
 	}
@@ -281,7 +284,7 @@ func (s *Server) RunTest(req *sandboxv1.RunTestRequest, stream grpc.ServerStream
 }
 
 func (s *Server) RunCommand(req *sandboxv1.RunCommandRequest, stream grpc.ServerStreamingServer[sandboxv1.ExecutionEvent]) error {
-	if err := s.ws.VerifyFence(req.GetExerciseId(), req.GetFenceEpoch()); err != nil {
+	if err := s.ws.VerifyFence(stream.Context(), req.GetExerciseId(), req.GetFenceEpoch()); err != nil {
 		return mapError(err)
 	}
 	wsDir, err := s.ws.WorkspaceDir(req.GetExerciseId())
@@ -320,7 +323,14 @@ func (s *Server) RunCommand(req *sandboxv1.RunCommandRequest, stream grpc.Server
 		})
 		return nil
 	}
-	rev, changed, _ := s.ws.SyncExternalChanges(req.GetExerciseId(), "command")
+	rev, changed, err := s.ws.SyncExternalChanges(stream.Context(), req.GetExerciseId(), "command")
+	if err != nil {
+		return stream.Send(&sandboxv1.ExecutionEvent{
+			ExecutionId:  req.GetExecutionId(),
+			Type:         "ERROR",
+			ErrorMessage: err.Error(),
+		})
+	}
 	return stream.Send(&sandboxv1.ExecutionEvent{
 		ExecutionId: req.GetExecutionId(),
 		Type:        "COMMAND_DONE",
@@ -352,7 +362,7 @@ func (s *Server) AttachTerminal(stream grpc.BidiStreamingServer[sandboxv1.Termin
 	if open == nil {
 		return status.Error(codes.InvalidArgument, "first terminal frame must be open")
 	}
-	if err := s.ws.VerifyFence(open.GetExerciseId(), open.GetFenceEpoch()); err != nil {
+	if err := s.ws.VerifyFence(stream.Context(), open.GetExerciseId(), open.GetFenceEpoch()); err != nil {
 		return mapError(err)
 	}
 	wsDir, err := s.ws.WorkspaceDir(open.GetExerciseId())
@@ -424,17 +434,36 @@ func (s *Server) AttachTerminal(stream grpc.BidiStreamingServer[sandboxv1.Termin
 			}
 		case *sandboxv1.TerminalClientFrame_Sync:
 			if f.Sync {
-				rev, _, _ := s.ws.SyncExternalChanges(open.GetExerciseId(), "terminal")
-				_ = sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Revision{Revision: rev}})
+				rev, _, syncErr := s.ws.SyncExternalChanges(stream.Context(), open.GetExerciseId(), "terminal")
+				var frame *sandboxv1.TerminalServerFrame
+				if syncErr != nil {
+					frame = &sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Error{Error: syncErr.Error()}}
+				} else {
+					frame = &sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Revision{Revision: rev}}
+				}
+				if err := sendFrame(frame); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	_ = term.Close()
 	<-readDone
-	rev, _, _ := s.ws.SyncExternalChanges(open.GetExerciseId(), "terminal")
-	_ = sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Revision{Revision: rev}})
-	_ = sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_ExitCode{ExitCode: term.WaitExit(context.Background())}})
-	return nil
+
+	// The client stream may already be canceled (client closed the tab). Cleanup still has to
+	// finish the final sync/exit report, so detach cancellation from the stream context.
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(stream.Context()), 10*time.Second)
+	defer cancelCleanup()
+
+	rev, _, err := s.ws.SyncExternalChanges(cleanupCtx, open.GetExerciseId(), "terminal")
+	if err != nil {
+		_ = sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Error{Error: err.Error()}})
+		return mapError(err)
+	}
+	if err := sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Revision{Revision: rev}}); err != nil {
+		return err
+	}
+	return sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_ExitCode{ExitCode: term.WaitExit(cleanupCtx)}})
 }
 
 func (s *Server) registerExec(id string, cancel context.CancelFunc) {

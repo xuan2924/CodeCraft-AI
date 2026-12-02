@@ -5,6 +5,7 @@ import ai.codecraft.auth.AuthModels.UserView;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.common.Secrets;
 import ai.codecraft.redis.RedisStateService;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -16,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -55,7 +57,12 @@ public class AuthService {
         LOG.info("Bootstrapped initial ADMIN user '{}'", username.trim());
     }
 
-    public record LoginResult(String rawToken, UserView user) {}
+    public record LoginResult(String rawToken, UserView user) {
+        @Override
+        public String toString() {
+            return "LoginResult[rawToken=" + Secrets.mask(rawToken) + ", user=" + user + "]";
+        }
+    }
 
     public LoginResult login(String username, String password, String clientIp) {
         if (username == null || username.isBlank() || password == null || password.isBlank()) {
@@ -147,7 +154,7 @@ public class AuthService {
             jdbc.sql("INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, ?)")
                 .params(id, username.trim(), PasswordHasher.hash(password), cleanRole)
                 .update();
-        } catch (Exception ex) {
+        } catch (DuplicateKeyException ex) {
             throw new BusinessException(ErrorCode.CONFLICT, "Username already exists");
         }
         return new UserView(id, username.trim(), cleanRole, false, Instant.now());
