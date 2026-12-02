@@ -4,6 +4,7 @@ import ai.codecraft.auth.AuthModels.ChangePasswordRequest;
 import ai.codecraft.auth.AuthModels.CreateUserRequest;
 import ai.codecraft.auth.AuthModels.LoginRequest;
 import ai.codecraft.auth.AuthModels.ResetPasswordRequest;
+import ai.codecraft.auth.AuthModels.SessionUserView;
 import ai.codecraft.auth.AuthModels.UserSession;
 import ai.codecraft.auth.AuthModels.UserView;
 import ai.codecraft.common.ApiResponse;
@@ -31,7 +32,7 @@ public class AuthController {
     }
 
     @PostMapping("/api/auth/login")
-    public ApiResponse<UserView> login(@RequestBody LoginRequest body, HttpServletRequest req, HttpServletResponse res) {
+    public ApiResponse<SessionUserView> login(@RequestBody LoginRequest body, HttpServletRequest req, HttpServletResponse res) {
         var result = authService.login(body.username(), body.password(), req.getRemoteAddr());
         ResponseCookie cookie = ResponseCookie.from(AuthInterceptor.SESSION_COOKIE, result.rawToken())
             .httpOnly(true)
@@ -40,7 +41,7 @@ public class AuthController {
             .maxAge(Duration.ofHours(24))
             .build();
         res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
-        return ApiResponse.ok(result.user());
+        return ApiResponse.ok(SessionUserView.from(result.user()));
     }
 
     @PostMapping("/api/auth/logout")
@@ -58,13 +59,9 @@ public class AuthController {
     }
 
     @GetMapping("/api/auth/me")
-    public ApiResponse<Map<String, Object>> me(HttpServletRequest req) {
+    public ApiResponse<SessionUserView> me(HttpServletRequest req) {
         UserSession session = AuthInterceptor.current(req);
-        return ApiResponse.ok(Map.of(
-            "id", session.userId(),
-            "username", session.username(),
-            "role", session.role()
-        ));
+        return ApiResponse.ok(new SessionUserView(session.userId(), session.username(), session.role()));
     }
 
     @PostMapping("/api/auth/password")

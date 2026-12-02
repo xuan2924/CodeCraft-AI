@@ -1,34 +1,29 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import { authApi } from '@/lib/api';
+import { AUTH_ME_QUERY_KEY, meQueryOptions } from '@/lib/auth';
+import { queryClient } from '@/lib/queryClient';
 import type { UserInfo } from '@/lib/types';
 
+/**
+ * Pinia only owns session bootstrap here. The authenticated user entity lives in the
+ * TanStack Query cache (AUTH_ME_QUERY_KEY); login/logout mutations update that cache.
+ */
 export const useAuthStore = defineStore('auth', () => {
-  const user = ref<UserInfo | null>(null);
-  const loaded = ref(false);
+  const bootstrapped = ref(false);
 
-  async function fetchMe() {
+  async function ensureSession(): Promise<UserInfo | null> {
+    if (bootstrapped.value) {
+      return queryClient.getQueryData<UserInfo | null>(AUTH_ME_QUERY_KEY) ?? null;
+    }
+    let user: UserInfo | null = null;
     try {
-      user.value = await authApi.me();
+      user = await queryClient.fetchQuery(meQueryOptions);
     } catch {
-      user.value = null;
-    } finally {
-      loaded.value = true;
+      // Unreachable server is treated as an anonymous session during bootstrap.
     }
+    bootstrapped.value = true;
+    return user;
   }
 
-  async function login(username: string, password: string) {
-    user.value = await authApi.login(username, password);
-    loaded.value = true;
-  }
-
-  async function logout() {
-    try {
-      await authApi.logout();
-    } finally {
-      user.value = null;
-    }
-  }
-
-  return { user, loaded, fetchMe, login, logout };
+  return { bootstrapped, ensureSession };
 });

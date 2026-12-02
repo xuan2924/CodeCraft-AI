@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -237,7 +238,7 @@ func (m *Manager) loadProblems() error {
 	return nil
 }
 
-func (m *Manager) Create(exerciseID, problemID string) (*Snapshot, error) {
+func (m *Manager) Create(ctx context.Context, exerciseID, problemID string) (*Snapshot, error) {
 	if !isSafeID(exerciseID) {
 		return nil, ErrInvalidPath
 	}
@@ -262,7 +263,7 @@ func (m *Manager) Create(exerciseID, problemID string) (*Snapshot, error) {
 	if err := copyDir(starterDir, wsDir); err != nil {
 		return nil, err
 	}
-	if err := initGitRepo(gitDir, wsDir); err != nil {
+	if err := initGitRepo(ctx, gitDir, wsDir); err != nil {
 		return nil, err
 	}
 	if err := m.writeMeta(exerciseID, spec.ID); err != nil {
@@ -287,11 +288,11 @@ func (m *Manager) Create(exerciseID, problemID string) (*Snapshot, error) {
 	return snapshotFromState(exerciseID, st), nil
 }
 
-func (m *Manager) Delete(exerciseID string) error {
+func (m *Manager) Delete(ctx context.Context, exerciseID string) error {
 	if !isSafeID(exerciseID) {
 		return ErrInvalidPath
 	}
-	m.git.Drop(exerciseID)
+	flushErr := m.git.Drop(ctx, exerciseID)
 	m.mu.Lock()
 	delete(m.states, exerciseID)
 	m.mu.Unlock()
@@ -309,10 +310,13 @@ func (m *Manager) Delete(exerciseID string) error {
 	if err := os.RemoveAll(gitDir); err != nil {
 		return fmt.Errorf("remove workspace git dir: %w", err)
 	}
-	return os.RemoveAll(wsDir)
+	if err := os.RemoveAll(wsDir); err != nil {
+		return fmt.Errorf("remove workspace dir: %w", err)
+	}
+	return flushErr
 }
 
-func (m *Manager) GetSnapshot(exerciseID string) (*Snapshot, error) {
+func (m *Manager) GetSnapshot(ctx context.Context, exerciseID string) (*Snapshot, error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return nil, err
@@ -322,7 +326,7 @@ func (m *Manager) GetSnapshot(exerciseID string) (*Snapshot, error) {
 	return snapshotFromState(exerciseID, st), nil
 }
 
-func (m *Manager) ReadFile(exerciseID, relPath string) (string, string, uint64, error) {
+func (m *Manager) ReadFile(ctx context.Context, exerciseID, relPath string) (content, hash string, revision uint64, err error) {
 	clean, err := sanitizeRelPath(relPath)
 	if err != nil {
 		return "", "", 0, err
@@ -340,16 +344,20 @@ func (m *Manager) ReadFile(exerciseID, relPath string) (string, string, uint64, 
 
 	root, err := os.OpenRoot(wsDir)
 	if err != nil {
-		return "", "", 0, ErrNotFound
+		return "", "", 0, fmt.Errorf("%w: open workspace root: %w", ErrNotFound, err)
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close workspace root: %w", closeErr)
+		}
+	}()
 
 	if err := checkNoSymlinkPath(root, clean, true); err != nil {
 		return "", "", 0, err
 	}
 	info, err := root.Lstat(clean)
 	if err != nil {
-		return "", "", 0, ErrNotFound
+		return "", "", 0, fmt.Errorf("%w: stat %s: %w", ErrNotFound, clean, err)
 	}
 	if isLinkMode(info.Mode()) || info.IsDir() {
 		return "", "", 0, ErrInvalidPath
@@ -360,12 +368,12 @@ func (m *Manager) ReadFile(exerciseID, relPath string) (string, string, uint64, 
 	}
 	data, err := root.ReadFile(clean)
 	if err != nil {
-		return "", "", 0, ErrNotFound
+		return "", "", 0, fmt.Errorf("%w: read %s: %w", ErrNotFound, clean, err)
 	}
 	return string(data), sha256Hex(data), st.revision, nil
 }
 
-func (m *Manager) ReadCandidateSources(exerciseID string) (map[string][]byte, uint64, error) {
+func (m *Manager) ReadCandidateSources(ctx context.Context, exerciseID string) (files map[string][]byte, revision uint64, err error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return nil, 0, err
@@ -379,11 +387,15 @@ func (m *Manager) ReadCandidateSources(exerciseID string) (map[string][]byte, ui
 
 	root, err := os.OpenRoot(wsDir)
 	if err != nil {
-		return nil, 0, ErrNotFound
+		return nil, 0, fmt.Errorf("%w: open workspace root: %w", ErrNotFound, err)
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close workspace root: %w", closeErr)
+		}
+	}()
 
-	files := make(map[string][]byte)
+	files = make(map[string][]byte)
 	for rel := range st.fileHashes {
 		if !isInsideEditableRoots(rel, st.editableRoots) {
 			continue
@@ -401,12 +413,13 @@ func (m *Manager) ReadCandidateSources(exerciseID string) (map[string][]byte, ui
 }
 
 func (m *Manager) ApplyBatch(
+	ctx context.Context,
 	exerciseID string,
 	expectedRev uint64,
 	fenceEpoch uint64,
 	commitMsg string,
 	changes []FileChange,
-) (*Snapshot, bool, error) {
+) (snapshot *Snapshot, changed bool, err error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return nil, false, err
@@ -431,9 +444,13 @@ func (m *Manager) ApplyBatch(
 
 	root, err := os.OpenRoot(wsDir)
 	if err != nil {
-		return nil, false, ErrNotFound
+		return nil, false, fmt.Errorf("%w: open workspace root: %w", ErrNotFound, err)
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close workspace root: %w", closeErr)
+		}
+	}()
 
 	// Pre-validate every change (including intermediate symlinks) & O(1) capacity caps before touching disk
 	lim := m.currentLimits()
@@ -505,7 +522,7 @@ func (m *Manager) ApplyBatch(
 		}
 	}
 
-	changed := false
+	changed = false
 	for _, c := range changes {
 		clean, _ := sanitizeRelPath(c.Path)
 		kind := strings.ToUpper(strings.TrimSpace(c.Kind))
@@ -564,12 +581,12 @@ func (m *Manager) ApplyBatch(
 		if msg == "" {
 			msg = fmt.Sprintf("rev %d", st.revision)
 		}
-		m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, msg))
+		m.git.EnqueueCommit(ctx, exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, msg))
 	}
 	return snapshotFromState(exerciseID, st), changed, nil
 }
 
-func (m *Manager) VerifyFence(exerciseID string, fenceEpoch uint64) error {
+func (m *Manager) VerifyFence(ctx context.Context, exerciseID string, fenceEpoch uint64) error {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return err
@@ -580,7 +597,7 @@ func (m *Manager) VerifyFence(exerciseID string, fenceEpoch uint64) error {
 }
 
 // SyncExternalChanges rescans workspace files after a dev-container command/PTY exits.
-func (m *Manager) SyncExternalChanges(exerciseID, source string) (uint64, []string, error) {
+func (m *Manager) SyncExternalChanges(ctx context.Context, exerciseID, source string) (uint64, []string, error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return 0, nil, err
@@ -617,12 +634,12 @@ func (m *Manager) SyncExternalChanges(exerciseID, source string) (uint64, []stri
 	sort.Strings(changed)
 	if len(changed) > 0 {
 		st.revision++
-		m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, source))
+		m.git.EnqueueCommit(ctx, exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] %s", st.revision, source))
 	}
 	return st.revision, changed, nil
 }
 
-func (m *Manager) Grep(exerciseID, pattern, pathPrefix string, isRegex bool, contextLines, limit uint32) ([]string, uint64, bool, error) {
+func (m *Manager) Grep(ctx context.Context, exerciseID, pattern, pathPrefix string, isRegex bool, contextLines, limit uint32) (lines []string, revision uint64, truncated bool, err error) {
 	if pattern == "" {
 		return nil, 0, false, ErrInvalidPath
 	}
@@ -655,9 +672,13 @@ func (m *Manager) Grep(exerciseID, pattern, pathPrefix string, isRegex bool, con
 
 	root, err := os.OpenRoot(wsDir)
 	if err != nil {
-		return nil, 0, false, ErrNotFound
+		return nil, 0, false, fmt.Errorf("%w: open workspace root: %w", ErrNotFound, err)
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close workspace root: %w", closeErr)
+		}
+	}()
 
 	paths := make([]string, 0, len(st.fileHashes))
 	for p := range st.fileHashes {
@@ -669,7 +690,7 @@ func (m *Manager) Grep(exerciseID, pattern, pathPrefix string, isRegex bool, con
 	sort.Strings(paths)
 
 	var out []string
-	truncated := false
+	truncated = false
 	for _, rel := range paths {
 		if err := checkNoSymlinkPath(root, rel, true); err != nil {
 			continue
@@ -713,7 +734,7 @@ func (m *Manager) Grep(exerciseID, pattern, pathPrefix string, isRegex bool, con
 	return out, st.revision, truncated, nil
 }
 
-func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([]HistoryEntry, string, uint64, error) {
+func (m *Manager) History(ctx context.Context, exerciseID string, limit uint32, commitHash string) ([]HistoryEntry, string, uint64, error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return nil, "", 0, err
@@ -726,14 +747,16 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 	if err != nil {
 		return nil, "", 0, err
 	}
-	_ = m.git.Flush(exerciseID)
+	if err := m.git.Flush(ctx, exerciseID); err != nil {
+		return nil, "", 0, err
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	if limit == 0 || limit > 100 {
 		limit = 30
 	}
-	raw, err := runGit(gitDir, wsDir, "log", "-n", strconv.Itoa(int(limit)), "--pretty=format:%H\t%at\t%s")
+	raw, err := runGit(ctx, gitDir, wsDir, "log", "-n", strconv.Itoa(int(limit)), "--pretty=format:%H\t%at\t%s")
 	if err != nil {
 		return nil, "", st.revision, err
 	}
@@ -759,7 +782,7 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 		if !isHexHash(commitHash) {
 			return nil, "", st.revision, ErrInvalidPath
 		}
-		diff, err = runGit(gitDir, wsDir, "show", "--stat", "--patch", commitHash)
+		diff, err = runGit(ctx, gitDir, wsDir, "show", "--stat", "--patch", commitHash)
 		if err != nil {
 			return nil, "", st.revision, err
 		}
@@ -770,7 +793,7 @@ func (m *Manager) History(exerciseID string, limit uint32, commitHash string) ([
 	return entries, diff, st.revision, nil
 }
 
-func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uint64, commitHash, mode string) (*Snapshot, bool, error) {
+func (m *Manager) RestoreRevision(ctx context.Context, exerciseID string, expectedRev, fenceEpoch uint64, commitHash, mode string) (*Snapshot, bool, error) {
 	st, err := m.getOrLoadState(exerciseID)
 	if err != nil {
 		return nil, false, err
@@ -783,7 +806,9 @@ func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uin
 	if err != nil {
 		return nil, false, err
 	}
-	_ = m.git.Flush(exerciseID)
+	if err := m.git.Flush(ctx, exerciseID); err != nil {
+		return nil, false, err
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
@@ -800,14 +825,14 @@ func (m *Manager) RestoreRevision(exerciseID string, expectedRev, fenceEpoch uin
 		return nil, false, ErrInvalidPath
 	}
 
-	if _, err := runGit(gitDir, wsDir, "checkout", target, "--", "."); err != nil {
+	if _, err := runGit(ctx, gitDir, wsDir, "checkout", target, "--", "."); err != nil {
 		return nil, false, err
 	}
 	if err := scanWorkspaceLocked(wsDir, st); err != nil {
 		return nil, false, err
 	}
 	st.revision++
-	m.git.EnqueueCommit(exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] restore %s", st.revision, target))
+	m.git.EnqueueCommit(ctx, exerciseID, gitDir, wsDir, fmt.Sprintf("[rev:%d] restore %s", st.revision, target))
 	return snapshotFromState(exerciseID, st), true, nil
 }
 
@@ -897,61 +922,68 @@ func checkFenceLocked(st *state, fenceEpoch uint64) error {
 	return nil
 }
 
-func scanWorkspaceLocked(wsDir string, st *state) error {
+// scanWorkspaceLocked walks the workspace through os.OpenRoot so every read stays confined to
+// the workspace directory even if a file/directory is swapped for an escaping link mid-scan.
+func scanWorkspaceLocked(wsDir string, st *state) (err error) {
+	root, err := os.OpenRoot(wsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: workspace %s", ErrNotFound, wsDir)
+		}
+		return fmt.Errorf("open workspace root: %w", err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close workspace root: %w", closeErr)
+		}
+	}()
+	rootFS := root.FS()
+
 	dirs := make(map[string]struct{})
 	sizes := make(map[string]int64)
 	hashes := make(map[string]string)
 	var totalBytes int64
-	err := filepath.WalkDir(wsDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err = fs.WalkDir(rootFS, ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		if p == wsDir {
+		if p == "." {
 			return nil
 		}
 		name := d.Name()
 		if isLinkMode(d.Type()) {
 			if d.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if d.IsDir() {
 			if name == ".git" || name == "target" || name == ".idea" || name == "node_modules" {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
-			rel, relErr := filepath.Rel(wsDir, p)
-			if relErr == nil {
-				rel = filepath.ToSlash(rel)
-				if !isForbiddenRel(rel) {
-					dirs[rel] = struct{}{}
-				}
+			if !isForbiddenRel(p) {
+				dirs[p] = struct{}{}
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(wsDir, p)
-		if err != nil {
+		if isForbiddenRel(p) {
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
-		if isForbiddenRel(rel) {
+		info, infoErr := d.Info()
+		if infoErr != nil || info.Size() > MaxSingleFileSize {
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil || info.Size() > MaxSingleFileSize {
+		data, readErr := fs.ReadFile(rootFS, p)
+		if readErr != nil {
 			return nil
 		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return nil
-		}
-		sizes[rel] = int64(len(data))
-		hashes[rel] = sha256Hex(data)
+		sizes[p] = int64(len(data))
+		hashes[p] = sha256Hex(data)
 		totalBytes += int64(len(data))
 		return nil
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("scan workspace: %w", err)
 	}
 	st.dirs = dirs
 	st.dirCount = len(dirs)
@@ -1026,11 +1058,11 @@ func checkNoSymlinkPath(root *os.Root, clean string, requireExist bool) error {
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				if requireExist {
-					return ErrNotFound
+					return fmt.Errorf("%w: %s: %w", ErrNotFound, cur, err)
 				}
 				return nil
 			}
-			return ErrInvalidPath
+			return fmt.Errorf("%w: lstat %s: %w", ErrInvalidPath, cur, err)
 		}
 		if isLinkMode(info.Mode()) {
 			return ErrInvalidPath

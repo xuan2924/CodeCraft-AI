@@ -54,13 +54,49 @@ public record AppProperties(
             : Exercise.DEFAULT_MAX_UNFINISHED;
     }
 
-    public record Sandbox(String nodes, String rpcKey) {}
+    @Override
+    public String toString() {
+        return "AppProperties[publicOrigin=" + publicOrigin
+            + ", problemsDir=" + problemsDir
+            + ", encryptionKey=" + Secrets.mask(encryptionKey)
+            + ", allowLocalModelUrls=" + allowLocalModelUrls
+            + ", bootstrapAdminUsername=" + bootstrapAdminUsername
+            + ", bootstrapAdminPassword=" + Secrets.mask(bootstrapAdminPassword)
+            + ", sandbox=" + sandbox
+            + ", proxy=" + proxy
+            + ", llm=" + llm
+            + ", copilot=" + copilot
+            + ", exercise=" + exercise
+            + "]";
+    }
 
-    public record Proxy(Duration tokenTtl, String hmacSecret) {}
+    public record Sandbox(String nodes, String rpcKey) {
+        @Override
+        public String toString() {
+            return "Sandbox[nodes=" + nodes + ", rpcKey=" + Secrets.mask(rpcKey) + "]";
+        }
+    }
+
+    public record Proxy(Duration tokenTtl, String hmacSecret) {
+        @Override
+        public String toString() {
+            return "Proxy[tokenTtl=" + tokenTtl + ", hmacSecret=" + Secrets.mask(hmacSecret) + "]";
+        }
+    }
 
     public record Llm(Duration connectTimeout, Duration readTimeout, int maxConcurrent) {}
 
-    public record Copilot(int maxSteps, int subagentMaxSteps, String webApiKey, String webBaseUrl, Duration webTimeout) {}
+    public record Copilot(int maxSteps, int subagentMaxSteps, String webApiKey, String webBaseUrl, Duration webTimeout) {
+        @Override
+        public String toString() {
+            return "Copilot[maxSteps=" + maxSteps
+                + ", subagentMaxSteps=" + subagentMaxSteps
+                + ", webApiKey=" + Secrets.mask(webApiKey)
+                + ", webBaseUrl=" + webBaseUrl
+                + ", webTimeout=" + webTimeout
+                + "]";
+        }
+    }
 
     public record Exercise(int maxUnfinished) {
         public static final int DEFAULT_MAX_UNFINISHED = 1;

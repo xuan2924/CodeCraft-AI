@@ -24,7 +24,7 @@ const createMutation = useMutation({
   mutationFn: (problemId: string) => exerciseApi.create(problemId),
   onSuccess: async (created) => {
     await queryClient.invalidateQueries({ queryKey: ['exercises'] });
-    await router.push(`/exercises/${created.id}`);
+    await router.push({ name: 'workspace', params: { id: created.id } });
   },
   onError: (err) => {
     errMsg.value = err instanceof Error ? err.message : '创建演练失败';
@@ -33,13 +33,12 @@ const createMutation = useMutation({
 
 const deleteMutation = useMutation({
   mutationFn: async (id: string) => {
-    const stored = sessionStorage.getItem(`cc_ctrl_${id}`);
-    const lease = await exerciseApi.acquireControl(id, stored);
+    // Control tokens are memory-only per tab; an unstored acquire only succeeds when no tab holds control.
+    const lease = await exerciseApi.acquireControl(id, null);
     if (lease.status !== 'ACQUIRED' || !lease.token) {
       throw new ApiError(409, 'STALE_CONTROL', '该演练正在其他标签页控制中，请先关闭或接管后再删除');
     }
     await exerciseApi.remove(id, lease.token);
-    sessionStorage.removeItem(`cc_ctrl_${id}`);
   },
   onSuccess: () => {
     errMsg.value = '';
@@ -191,12 +190,13 @@ function diffClass(d: string) {
                 <td class="px-4 py-3 text-right">
                   <div class="inline-flex items-center gap-2">
                     <router-link
-                      :to="`/exercises/${ex.id}`"
+                      :to="{ name: 'workspace', params: { id: ex.id } }"
                       class="inline-flex items-center gap-1 rounded-md bg-indigo-600/90 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
                     >
                       进入 <ArrowRight class="h-3 w-3" />
                     </router-link>
                     <button
+                      aria-label="删除演练"
                       class="rounded-md border border-slate-700 p-1 text-slate-400 hover:border-rose-500/40 hover:text-rose-400"
                       @click="deleteMutation.mutate(ex.id)"
                     >
