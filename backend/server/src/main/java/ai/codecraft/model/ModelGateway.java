@@ -4,6 +4,7 @@ import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.model.ModelDtos.ChatResult;
+import ai.codecraft.model.ModelDtos.ModelProtocol;
 import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.model.ModelDtos.StreamCallbacks;
 import ai.codecraft.model.ModelDtos.TestConnectionResult;
@@ -49,6 +50,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.helpers.NOPLogger;
@@ -61,6 +63,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class ModelGateway {
     private static final Logger LOG = LoggerFactory.getLogger(ModelGateway.class);
+    /** Save-time probes must fail fast instead of inheriting the long streaming read deadline. */
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
+    private static final int DEFAULT_ANTHROPIC_THINKING_BUDGET = 1024;
 
     private final SsrfGuard ssrfGuard;
     private final ModelConfigService configService;
@@ -91,9 +96,33 @@ public class ModelGateway {
         Integer maxOutputOverride,
         StreamCallbacks callbacks
     ) {
+        return streamChat(userId, exerciseId, source, target, messages, tools, maxOutputOverride, callbacks,
+            connectTimeout, readTimeout);
+    }
+
+    private ChatResult streamChat(
+        UUID userId,
+        UUID exerciseId,
+        String source,
+        ModelTarget target,
+        List<ChatMessage> messages,
+        List<ToolSpecification> tools,
+        Integer maxOutputOverride,
+        StreamCallbacks callbacks,
+        Duration callConnectTimeout,
+        Duration callReadTimeout
+    ) {
         StreamCallbacks cb = callbacks == null ? StreamCallbacks.noop() : callbacks;
         int maxOut = maxOutputOverride != null ? Math.min(maxOutputOverride, target.maxOutputTokens()) : target.maxOutputTokens();
-        StreamingChatModel client = buildClient(target, maxOut);
+        if (target.thinkingEnabled() && target.protocol() == ModelProtocol.ANTHROPIC) {
+            int budget = target.thinkingBudgetTokens() != null
+                ? target.thinkingBudgetTokens()
+                : DEFAULT_ANTHROPIC_THINKING_BUDGET;
+            // Anthropic rejects max_tokens <= thinking budget; probe overrides must not make thinking models unprobeable.
+            maxOut = Math.max(maxOut, Math.min(target.maxOutputTokens(), budget + 1));
+        }
+        CallCancellation cancellation = new CallCancellation();
+        StreamingChatModel client = buildClient(target, maxOut, callConnectTimeout, callReadTimeout, cancellation);
 
         ChatRequest.Builder reqBuilder = ChatRequest.builder().messages(messages);
         if (tools != null && !tools.isEmpty()) {
@@ -143,7 +172,7 @@ public class ModelGateway {
                 }
             });
 
-            ChatResponse response = done.get(readTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            ChatResponse response = done.get(callReadTimeout.toMillis(), TimeUnit.MILLISECONDS);
             long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             long ttftMs = firstTokenMs.get() < 0 ? totalMs : firstTokenMs.get();
 
@@ -160,45 +189,57 @@ public class ModelGateway {
         } catch (BusinessException ex) {
             throw ex;
         } catch (InterruptedException ex) {
+            cancellation.cancel();
             Thread.currentThread().interrupt();
             long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             recordQuietly(userId, exerciseId, source, target, null, totalMs, "CANCELLED");
             throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "LLM call cancelled");
         } catch (Exception ex) {
+            cancellation.cancel();
             long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             recordQuietly(userId, exerciseId, source, target, null, totalMs, "ERROR");
             if (ex.getCause() instanceof BusinessException be) {
                 throw be;
             }
-            String msg = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
+            String msg = redact(failureMessage(ex), target.apiKey());
             LOG.warn("LLM call failed for model {}: {}", target.modelId(), msg);
-            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Model call failed: " + (msg == null ? "timeout/error" : msg));
+            throw new BusinessException(ErrorCode.MODEL_UNAVAILABLE, "Model call failed: " + msg);
         } finally {
             concurrencyGate.release();
         }
     }
 
-    /** Optional synchronous 1-shot connectivity probe (never blocks exercise creation). */
+    /** Synchronous 1-shot connectivity probe used by the save endpoints; capped at a short deadline. */
     public TestConnectionResult testConnection(UUID userId, ModelTarget target) {
         long start = System.nanoTime();
+        Duration probeReadTimeout = shorter(readTimeout, PROBE_TIMEOUT);
+        Duration probeConnectTimeout = shorter(connectTimeout, PROBE_TIMEOUT);
         try {
             ChatResult res = streamChat(userId, null, "TEST", target,
                 List.of(UserMessage.from("Reply with the single word OK.")),
-                List.of(), Math.min(64, target.maxOutputTokens()), StreamCallbacks.noop());
+                List.of(), Math.min(64, target.maxOutputTokens()), StreamCallbacks.noop(),
+                probeConnectTimeout, probeReadTimeout);
             String text = res.aiMessage() != null && res.aiMessage().text() != null ? res.aiMessage().text().trim() : "";
             return new TestConnectionResult(true, res.totalMs(), target.modelId(),
                 text.length() > 120 ? text.substring(0, 120) : text, null);
         } catch (Exception ex) {
             long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            return new TestConnectionResult(false, ms, target.modelId(), null, ex.getMessage());
+            return new TestConnectionResult(false, ms, target.modelId(), null,
+                redact(ex.getMessage(), target.apiKey()));
         }
     }
 
-    private StreamingChatModel buildClient(ModelTarget target, int maxOut) {
+    private StreamingChatModel buildClient(
+        ModelTarget target,
+        int maxOut,
+        Duration callConnectTimeout,
+        Duration callReadTimeout,
+        CallCancellation cancellation
+    ) {
         SsrfGuard.ValidatedEndpoint endpoint = ssrfGuard.validateAndResolve(target.baseUrl());
         String baseUrl = endpoint.uri().toString();
         HttpClientBuilder pinned = new PinnedHttpClientBuilder(
-            ssrfGuard, endpoint, connectTimeout, readTimeout, virtualExecutor);
+            ssrfGuard, endpoint, callConnectTimeout, callReadTimeout, virtualExecutor, cancellation);
         return switch (target.protocol()) {
             case ANTHROPIC -> buildAnthropic(target, maxOut, baseUrl, pinned);
             case OPENAI_RESPONSES -> buildOpenAiResponses(target, maxOut, baseUrl, pinned);
@@ -223,7 +264,9 @@ public class ModelGateway {
             .logResponses(false)
             .logger(NOPLogger.NOP_LOGGER);
         if (target.thinkingEnabled()) {
-            int budget = target.thinkingBudgetTokens() != null ? target.thinkingBudgetTokens() : 1024;
+            int budget = target.thinkingBudgetTokens() != null
+                ? target.thinkingBudgetTokens()
+                : DEFAULT_ANTHROPIC_THINKING_BUDGET;
             if (budget < 1024 || budget >= maxOut) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid Anthropic thinking budget");
             }
@@ -296,6 +339,63 @@ public class ModelGateway {
         }
     }
 
+    private static Duration shorter(Duration first, Duration second) {
+        return first.compareTo(second) <= 0 ? first : second;
+    }
+
+    /** Prefers the deepest non-blank cause message so upstream error bodies stay readable. */
+    private static String failureMessage(Throwable error) {
+        String message = null;
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t.getMessage() != null && !t.getMessage().isBlank()) {
+                message = t.getMessage();
+            }
+        }
+        return message == null ? "timeout/error" : message;
+    }
+
+    private static String redact(String message, String apiKey) {
+        return SecretCipher.redact(message, apiKey);
+    }
+
+    /**
+     * Aborts the in-flight HTTP exchange when the caller's wait times out or its thread is interrupted.
+     * Disconnecting the pinned connection unblocks the reader task instead of leaving it detached from the permit.
+     */
+    private static final class CallCancellation {
+        private final AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+        private final AtomicReference<Thread> worker = new AtomicReference<>();
+        private volatile boolean cancelled;
+
+        void bind(HttpURLConnection conn, Thread thread) {
+            connection.set(conn);
+            worker.set(thread);
+            if (cancelled) {
+                cancelNow();
+            }
+        }
+
+        void unbind(HttpURLConnection conn) {
+            connection.compareAndSet(conn, null);
+        }
+
+        void cancel() {
+            cancelled = true;
+            cancelNow();
+        }
+
+        private void cancelNow() {
+            HttpURLConnection conn = connection.getAndSet(null);
+            if (conn != null) {
+                conn.disconnect();
+            }
+            Thread thread = worker.getAndSet(null);
+            if (thread != null && thread != Thread.currentThread()) {
+                thread.interrupt();
+            }
+        }
+    }
+
     private int extractCachedTokens(TokenUsage u) {
         if (u == null) {
             return 0;
@@ -335,6 +435,7 @@ public class ModelGateway {
         private final SsrfGuard ssrfGuard;
         private final SsrfGuard.ValidatedEndpoint endpoint;
         private final ExecutorService executor;
+        private final CallCancellation cancellation;
         private Duration connectTimeout;
         private Duration readTimeout;
 
@@ -343,13 +444,15 @@ public class ModelGateway {
             SsrfGuard.ValidatedEndpoint endpoint,
             Duration connectTimeout,
             Duration readTimeout,
-            ExecutorService executor
+            ExecutorService executor,
+            CallCancellation cancellation
         ) {
             this.ssrfGuard = ssrfGuard;
             this.endpoint = endpoint;
             this.connectTimeout = connectTimeout;
             this.readTimeout = readTimeout;
             this.executor = executor;
+            this.cancellation = cancellation;
         }
 
         @Override
@@ -360,7 +463,7 @@ public class ModelGateway {
         @Override
         public HttpClientBuilder connectTimeout(Duration timeout) {
             if (timeout != null) {
-                this.connectTimeout = timeout;
+                this.connectTimeout = shorter(this.connectTimeout, timeout);
             }
             return this;
         }
@@ -373,14 +476,16 @@ public class ModelGateway {
         @Override
         public HttpClientBuilder readTimeout(Duration timeout) {
             if (timeout != null) {
-                this.readTimeout = timeout;
+                // Provider defaults (60s) must never extend the configured/probe deadline.
+                this.readTimeout = shorter(this.readTimeout, timeout);
             }
             return this;
         }
 
         @Override
         public HttpClient build() {
-            return new PinnedLangChainHttpClient(ssrfGuard, endpoint, connectTimeout, readTimeout, executor);
+            return new PinnedLangChainHttpClient(
+                ssrfGuard, endpoint, connectTimeout, readTimeout, executor, cancellation);
         }
     }
 
@@ -391,19 +496,22 @@ public class ModelGateway {
         private final Duration connectTimeout;
         private final Duration readTimeout;
         private final ExecutorService executor;
+        private final CallCancellation cancellation;
 
         PinnedLangChainHttpClient(
             SsrfGuard ssrfGuard,
             SsrfGuard.ValidatedEndpoint endpoint,
             Duration connectTimeout,
             Duration readTimeout,
-            ExecutorService executor
+            ExecutorService executor,
+            CallCancellation cancellation
         ) {
             this.ssrfGuard = ssrfGuard;
             this.endpoint = endpoint;
             this.connectTimeout = connectTimeout;
             this.readTimeout = readTimeout;
             this.executor = executor;
+            this.cancellation = cancellation;
         }
 
         @Override
@@ -411,6 +519,7 @@ public class ModelGateway {
             HttpURLConnection conn = null;
             try {
                 conn = openAndSend(request);
+                cancellation.bind(conn, Thread.currentThread());
                 int status = conn.getResponseCode();
                 Map<String, List<String>> headers = copyHeaders(conn);
                 byte[] body = readStream(status >= 400 ? conn.getErrorStream() : conn.getInputStream());
@@ -423,15 +532,14 @@ public class ModelGateway {
                     .body(body)
                     .build();
             } catch (SocketTimeoutException ex) {
-                if (conn != null) {
-                    conn.disconnect();
-                }
                 throw new TimeoutException(ex);
             } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            } finally {
                 if (conn != null) {
+                    cancellation.unbind(conn);
                     conn.disconnect();
                 }
-                throw new UncheckedIOException(ex);
             }
         }
 
@@ -441,11 +549,11 @@ public class ModelGateway {
                 HttpURLConnection conn = null;
                 try {
                     conn = openAndSend(request);
+                    cancellation.bind(conn, Thread.currentThread());
                     int status = conn.getResponseCode();
                     Map<String, List<String>> headers = copyHeaders(conn);
                     if (status < 200 || status >= 300) {
                         byte[] errBytes = readStream(conn.getErrorStream());
-                        conn.disconnect();
                         HttpException httpEx = new HttpException(status, new String(errBytes, StandardCharsets.UTF_8));
                         ServerSentEventListenerUtils.ignoringExceptions(() -> listener.onError(httpEx));
                         return;
@@ -460,11 +568,13 @@ public class ModelGateway {
                     }
                     ServerSentEventListenerUtils.ignoringExceptions(listener::onClose);
                 } catch (Throwable t) {
-                    if (conn != null) {
-                        conn.disconnect();
-                    }
                     Throwable mapped = t instanceof SocketTimeoutException ? new TimeoutException(t) : t;
                     ServerSentEventListenerUtils.ignoringExceptions(() -> listener.onError(mapped));
+                } finally {
+                    if (conn != null) {
+                        cancellation.unbind(conn);
+                        conn.disconnect();
+                    }
                 }
             });
         }
@@ -488,6 +598,7 @@ public class ModelGateway {
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 conn.setDoOutput(true);
+                // Streaming mode also disables the JDK's blind POST auto-retry.
                 conn.setFixedLengthStreamingMode(bytes.length);
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(bytes);

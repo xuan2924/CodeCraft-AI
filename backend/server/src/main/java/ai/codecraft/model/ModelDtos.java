@@ -115,5 +115,8 @@ public final class ModelDtos {
 
     public record TestConnectionResult(boolean ok, long latencyMs, String modelId, String preview, String error) {}
 
+    /** Result of a synchronous save: the persisted configuration plus its immediate connectivity probe. */
+    public record ModelSaveResult(ModelConfigView config, TestConnectionResult probe) {}
+
     public record UsageSummary(long totalCalls, long inputTokens, long cachedTokens, long outputTokens) {}
 }

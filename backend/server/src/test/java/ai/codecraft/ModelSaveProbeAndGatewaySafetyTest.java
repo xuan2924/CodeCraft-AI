@@ -2,15 +2,26 @@ package ai.codecraft;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import ai.codecraft.auth.AuthInterceptor;
+import ai.codecraft.auth.AuthModels.UserSession;
+import ai.codecraft.common.ApiResponse;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
 import ai.codecraft.model.ModelConfigService;
+import ai.codecraft.model.ModelController;
 import ai.codecraft.model.ModelDtos.ChatResult;
 import ai.codecraft.model.ModelDtos.ModelConfigRequest;
+import ai.codecraft.model.ModelDtos.ModelConfigView;
 import ai.codecraft.model.ModelDtos.ModelProtocol;
+import ai.codecraft.model.ModelDtos.ModelSaveResult;
 import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.model.ModelDtos.StreamCallbacks;
 import ai.codecraft.model.ModelDtos.TestConnectionResult;
@@ -36,6 +47,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -47,6 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 class ModelSaveProbeAndGatewaySafetyTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -127,6 +140,82 @@ class ModelSaveProbeAndGatewaySafetyTest {
         assertThat(shortKeyReq.toString())
             .doesNotContain("abc1234")
             .contains("****");
+    }
+
+    @Test
+    void personalModelSaveSynchronouslyProbesAndReturnsExplicitResult() {
+        ModelConfigService configService = mock(ModelConfigService.class);
+        ModelGateway gateway = mock(ModelGateway.class);
+        ModelController controller = new ModelController(configService, gateway);
+
+        UserSession user = new UserSession(UUID.randomUUID(), "alice", "USER", "hash-user");
+        MockHttpServletRequest httpReq = new MockHttpServletRequest("POST", "/api/models");
+        httpReq.setAttribute(AuthInterceptor.SESSION_ATTR, user);
+
+        ModelConfigRequest body = modelRequest("My Model");
+        UUID configId = UUID.randomUUID();
+        ModelConfigView saved = modelView(configId);
+        ModelTarget target = modelTarget(configId);
+        TestConnectionResult probe = new TestConnectionResult(false, 12L, "gpt-4o-mini", null, "connection refused");
+
+        when(configService.createPersonal(eq(user), any(ModelConfigRequest.class))).thenReturn(saved);
+        when(configService.updatePersonal(eq(user), eq(configId), any(ModelConfigRequest.class))).thenReturn(saved);
+        when(configService.resolvePersonal(user.userId(), configId)).thenReturn(target);
+        when(gateway.testConnection(user.userId(), target)).thenReturn(probe);
+
+        ApiResponse<ModelSaveResult> created = controller.createPersonal(body, httpReq);
+        assertThat(created.data().config()).isEqualTo(saved);
+        assertThat(created.data().probe()).isEqualTo(probe);
+
+        ApiResponse<ModelSaveResult> updated = controller.updatePersonal(configId, body, httpReq);
+        assertThat(updated.data().config()).isEqualTo(saved);
+        assertThat(updated.data().probe()).isEqualTo(probe);
+
+        verify(gateway, times(2)).testConnection(user.userId(), target);
+    }
+
+    @Test
+    void platformModelSaveSynchronouslyProbesRoleTargetAndReturnsExplicitResult() {
+        ModelConfigService configService = mock(ModelConfigService.class);
+        ModelGateway gateway = mock(ModelGateway.class);
+        ModelController controller = new ModelController(configService, gateway);
+
+        UserSession admin = new UserSession(UUID.randomUUID(), "root", "ADMIN", "hash-admin");
+        MockHttpServletRequest httpReq = new MockHttpServletRequest("PUT", "/api/admin/models/INTERVIEWER");
+        httpReq.setAttribute(AuthInterceptor.SESSION_ATTR, admin);
+
+        ModelConfigRequest body = modelRequest("Platform");
+        UUID configId = UUID.randomUUID();
+        ModelConfigView saved = new ModelConfigView(
+            configId,
+            "PLATFORM",
+            "INTERVIEWER",
+            "Platform",
+            "CUSTOM",
+            ModelProtocol.OPENAI_CHAT,
+            "http://127.0.0.1:9/v1",
+            "gpt-4o-mini",
+            "sk-****1234",
+            128000,
+            4096,
+            "OFF",
+            null,
+            null,
+            null,
+            Instant.now()
+        );
+        ModelTarget target = modelTarget(configId);
+        TestConnectionResult probe = new TestConnectionResult(true, 34L, "gpt-4o-mini", "OK", null);
+
+        when(configService.upsertPlatform(eq(admin), eq("INTERVIEWER"), any(ModelConfigRequest.class))).thenReturn(saved);
+        when(configService.resolvePlatformRole("INTERVIEWER")).thenReturn(target);
+        when(gateway.testConnection(admin.userId(), target)).thenReturn(probe);
+
+        ApiResponse<ModelSaveResult> response = controller.upsertPlatform("INTERVIEWER", body, httpReq);
+
+        assertThat(response.data().config()).isEqualTo(saved);
+        assertThat(response.data().probe()).isEqualTo(probe);
+        verify(gateway).testConnection(admin.userId(), target);
     }
 
     @Test
@@ -283,9 +372,10 @@ class ModelSaveProbeAndGatewaySafetyTest {
         AtomicInteger acceptedCount = new AtomicInteger();
         CountDownLatch firstUpstreamClosed = new CountDownLatch(1);
         CountDownLatch keepServerAlive = new CountDownLatch(1);
-        try (ServerSocket serverSocket = new ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
-             ExecutorService serverPool = Executors.newCachedThreadPool();
-             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+        // serverSocket must close before the pools are awaited; otherwise the accept loop blocks forever
+        try (ExecutorService serverPool = Executors.newCachedThreadPool();
+             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+             ServerSocket serverSocket = new ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))) {
             serverPool.submit(() -> {
                 while (!serverSocket.isClosed()) {
                     try {
@@ -352,9 +442,10 @@ class ModelSaveProbeAndGatewaySafetyTest {
         CountDownLatch firstRequestArrived = new CountDownLatch(1);
         CountDownLatch firstUpstreamClosed = new CountDownLatch(1);
         CountDownLatch keepServerAlive = new CountDownLatch(1);
-        try (ServerSocket serverSocket = new ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
-             ExecutorService serverPool = Executors.newCachedThreadPool();
-             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+        // serverSocket must close before the pools are awaited; otherwise the accept loop blocks forever
+        try (ExecutorService serverPool = Executors.newCachedThreadPool();
+             ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
+             ServerSocket serverSocket = new ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))) {
             serverPool.submit(() -> {
                 while (!serverSocket.isClosed()) {
                     try {
@@ -444,11 +535,12 @@ class ModelSaveProbeAndGatewaySafetyTest {
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/chat/completions", exchange -> {
+            // 400 (not 401) so the JDK keeps the error body available in fixed-length streaming mode.
             String body = "{\"error\":{\"message\":\"Incorrect API key provided: " + currentKeyInBody.get()
                 + " (Authorization: Bearer " + currentKeyInBody.get() + ")\"}}";
             byte[] payload = body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(401, payload.length);
+            exchange.sendResponseHeaders(400, payload.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(payload);
             }
@@ -490,11 +582,15 @@ class ModelSaveProbeAndGatewaySafetyTest {
                 List.of(UserMessage.from("hi")), List.of(), 64, StreamCallbacks.noop()
             ))
                 .isInstanceOf(BusinessException.class)
-                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(longKey));
+                .satisfies(ex -> assertThat(ex.getMessage())
+                    .contains("Incorrect API key")
+                    .doesNotContain(longKey));
 
             TestConnectionResult longProbe = gateway.testConnection(longTarget.ownerUserId(), longTarget);
             assertThat(longProbe.ok()).isFalse();
-            assertThat(longProbe.error()).doesNotContain(longKey);
+            assertThat(longProbe.error())
+                .contains("Incorrect API key")
+                .doesNotContain(longKey);
 
             currentKeyInBody.set(shortKey);
             ModelTarget shortTarget = new ModelTarget(
@@ -516,12 +612,14 @@ class ModelSaveProbeAndGatewaySafetyTest {
             );
             TestConnectionResult shortProbe = gateway.testConnection(shortTarget.ownerUserId(), shortTarget);
             assertThat(shortProbe.ok()).isFalse();
-            assertThat(shortProbe.error()).doesNotContain(shortKey);
+            assertThat(shortProbe.error())
+                .contains("Incorrect API key")
+                .doesNotContain(shortKey);
 
             List<String> loggedMessages = appender.list.stream()
                 .map(ILoggingEvent::getFormattedMessage)
                 .toList();
-            assertThat(loggedMessages).isNotEmpty();
+            assertThat(loggedMessages).anySatisfy(msg -> assertThat(msg).contains("LLM call failed"));
             for (String logMsg : loggedMessages) {
                 assertThat(logMsg).doesNotContain(longKey).doesNotContain(shortKey);
             }
@@ -529,6 +627,65 @@ class ModelSaveProbeAndGatewaySafetyTest {
             gatewayLogger.detachAppender(appender);
             server.stop(0);
         }
+    }
+
+    private static ModelConfigRequest modelRequest(String name) {
+        return new ModelConfigRequest(
+            name,
+            "CUSTOM",
+            ModelProtocol.OPENAI_CHAT,
+            "http://127.0.0.1:9/v1",
+            "gpt-4o-mini",
+            "sk-test-secret-1234",
+            128000,
+            4096,
+            "OFF",
+            null,
+            null,
+            0.2,
+            null
+        );
+    }
+
+    private static ModelConfigView modelView(UUID id) {
+        return new ModelConfigView(
+            id,
+            "PERSONAL",
+            null,
+            "My Model",
+            "CUSTOM",
+            ModelProtocol.OPENAI_CHAT,
+            "http://127.0.0.1:9/v1",
+            "gpt-4o-mini",
+            "sk-****1234",
+            128000,
+            4096,
+            "OFF",
+            null,
+            null,
+            0.2,
+            Instant.now()
+        );
+    }
+
+    private static ModelTarget modelTarget(UUID id) {
+        return new ModelTarget(
+            id,
+            UUID.randomUUID(),
+            "PERSONAL",
+            "My Model",
+            "CUSTOM",
+            ModelProtocol.OPENAI_CHAT,
+            "http://127.0.0.1:9/v1",
+            "gpt-4o-mini",
+            "sk-test-secret-1234",
+            128000,
+            4096,
+            false,
+            null,
+            null,
+            0.2
+        );
     }
 
     private static void handleRawSseSocket(

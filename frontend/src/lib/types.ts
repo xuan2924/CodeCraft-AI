@@ -57,6 +57,11 @@ export interface TestConnectionResult {
   error: string | null;
 }
 
+export interface ModelSaveResult {
+  config: ModelConfig;
+  probe: TestConnectionResult;
+}
+
 export interface UsageSummary {
   totalCalls: number;
   inputTokens: number;

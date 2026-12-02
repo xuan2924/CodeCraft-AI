@@ -93,6 +93,14 @@ public class SecretCipher {
         return secret.substring(0, 3) + "****" + secret.substring(secret.length() - 4);
     }
 
+    /** Replaces every exact occurrence of {@code secret} so it never reaches logs or client-facing messages. */
+    public static String redact(String text, String secret) {
+        if (text == null || secret == null || secret.isBlank()) {
+            return text;
+        }
+        return text.replace(secret, mask(secret));
+    }
+
     @Override
     public String toString() {
         return "SecretCipher[AES-256-GCM]";
