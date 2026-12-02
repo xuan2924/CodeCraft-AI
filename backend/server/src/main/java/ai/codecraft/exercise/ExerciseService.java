@@ -138,21 +138,6 @@ public class ExerciseService {
             modelConfigs, proxyTokens, virtualExecutor, mapper, properties, new ExerciseStore(jdbc));
     }
 
-    public ExerciseService(
-        JdbcClient jdbc,
-        ProblemCatalog problems,
-        SandboxGateway sandbox,
-        RedisStateService redis,
-        SseHub sseHub,
-        ModelConfigService modelConfigs,
-        ProxyTokenService proxyTokens,
-        ExecutorService virtualExecutor,
-        ObjectMapper mapper
-    ) {
-        this(jdbc, problems, sandbox, redis, sseHub, new ControlBus(redis, mapper),
-            modelConfigs, proxyTokens, virtualExecutor, mapper, null, new ExerciseStore(jdbc));
-    }
-
     public List<ExerciseView> list(UserSession user) {
         return store.list(user.userId());
     }

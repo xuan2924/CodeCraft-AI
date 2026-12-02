@@ -30,3 +30,5 @@
 - 验证：
   - 替身/确定性单测：`Push-Location backend\server; mvn test; Pop-Location`（0 Checkstyle 违规；77/77 通过，含 `ExerciseTxRouterAndStateMachineTest` 4/4、`ExerciseMaxUnfinishedTest` 1/1、`ExerciseLaunchTestInvariantsTest` 1/1、`TerminalControlKickTest` 2/2）；`Push-Location frontend; npm run typecheck; npm run lint; npm run test:unit; Pop-Location`（通过，4 个测试文件 13/13）。
   - 真实 Docker 测试：`mvn test` 内 `SchemaCascadeIntegrationTest` 6/6 在真实 PostgreSQL 17 容器（Flyway V1）下通过（含 `max-unfinished=1` 并发创建互斥验证）。
+- 合入集成流收尾：与票 13 的控制权语义收敛——`end()` 保留控制租约（使 ENDED 后 `retryReport` 仍可校验持有者），仅 `delete()` 释放；`TabControlCasAndStaleTest` 改用 `ExerciseStore` 替身验证令牌门禁，`ExerciseTxRouterAndStateMachineTest` 同步为 `never().releaseControl`。
+- 最终验证（2026-12-02，合并 feat 5daf209 后）：`cd backend/server && ./mvnw test` → 87/87 PASS；`node scripts/verify.mjs --docs` → 0 error / 26 docs。
