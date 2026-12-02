@@ -4,7 +4,7 @@
 
 ## 基线与环境
 
-- **代码基线**：`404c56e`（`master` 合并提交）；被验证代码为 `75cd618`，`a467ef8` 为台账改动。`75cd618` 在 `3c33fe3` 的 v3 修复之上追加冷缓存 Docker 输出解析修复。
+- **代码基线**：`b23a08c`（`chore/v3-post-closeout`，PR #2 的被验证 tip）；`master` 已合并 PR #1 的 `404c56e`，其中 `75cd618` 为冷缓存修复、`a467ef8` 为台账改动。
 - **运行环境**：Windows 11；JDK 21.0.11（Temurin）；Go 1.26.5（windows/amd64）；Node 24.9.0；npm 11.6.0；Docker 29.4.0（Linux containers）；Vitest 4.1.12。
 - **数据库**：Java 集成测试默认用临时 Docker 容器 `postgres:17`；`CODECRAFT_TEST_JDBC_URL` 可指向外部 PostgreSQL。
 
@@ -32,10 +32,14 @@
 
 | 项目 | 命令/来源 | 结果 | 证据路径/说明 |
 |---|---|---|---|
-| GitHub Actions heavy | `gh workflow run tracer.yml --ref feat/refactor-v3-fixes -f scope=heavy` | **PASS**（`75cd618`，2m41s）：`--docs`、Java 全量（冷缓存拉取 `postgres:17` 的真实 PG17 集成测试）、Go 测试与 `vet`、前端 typecheck/lint/单测、生产构建、LOC 审计全部通过；入口 chunk 136.6 KB，生产 LOC 21,642 | <https://github.com/xuan2924/CodeCraft-AI/actions/runs/46925602510> |
+| GitHub Actions heavy（冷缓存修复） | `gh workflow run tracer.yml --ref feat/refactor-v3-fixes -f scope=heavy` | **PASS**（`75cd618`，2m41s）：`--docs`、Java 全量（冷缓存拉取 `postgres:17` 的真实 PG17 集成测试）、Go 测试与 `vet`、前端 typecheck/lint/单测、生产构建、LOC 审计全部通过；入口 chunk 136.6 KB，生产 LOC 21,642 | <https://github.com/xuan2924/CodeCraft-AI/actions/runs/46925602510> |
+| GitHub Actions heavy（补测 + UID 对齐） | `gh workflow run tracer.yml --ref chore/v3-post-closeout -f scope=heavy` | **PASS**（`b23a08c`，4m30s）：docs gate、Go `-race`、proto 生成漂移、runner 镜像构建、真实隔离、三题 Base/Challenge、Java 全量、前端、生产构建与 LOC 审计全部通过；入口 chunk 136.6 KB，生产 LOC 21,650 | <https://github.com/xuan2924/CodeCraft-AI/actions/runs/46931739774> |
+| Go `-race`（Linux） | heavy step：`go test -race -count=1 ./...` | **PASS** | 同上 run |
+| Proto 生成漂移 | heavy step：Maven 下载的 protoc + pinned `protoc-gen-go`/`protoc-gen-go-grpc` 重新生成后 `git diff --exit-code` | **PASS**（无 diff） | 同上 run |
+| 三题 Base+Challenge 真 Docker | heavy step：`SANDBOX_CONTAINER_USER="$(id -u):$(id -g)" CODECRAFT_REAL_DOCKER_TEST=1 go test -run TestRealDocker` | **PASS**：cart-total 8/12、order-settlement 10/15、sliding-window 9/14；6 次总计 9.00s | 同上 run |
 | Java 全量（修复后） | `cd backend/server && ./mvnw -q test` | **PASS**；148 tests，0 failures，0 errors，0 skipped（含新增 `SchemaCascadeContainerIdTest` 3 项） | `backend/server/target/surefire-reports/` |
 
-本次修复：`SchemaCascadeIntegrationTest` 不再合并 stdout/stderr，只从 `docker run` 输出解析 64 位容器 ID；新增 `SchemaCascadeContainerIdTest` 覆盖拉取进度与 ID 混排的确定性样例。
+本次修复：`SchemaCascadeIntegrationTest` 不再合并 stdout/stderr，只从 `docker run` 输出解析 64 位容器 ID，并新增 `SchemaCascadeContainerIdTest`；heavy 补测新增 Go `-race`、proto 漂移检查与三题真 Docker 回归，真实 Docker 测试通过 `SANDBOX_CONTAINER_USER` 对齐宿主 UID/GID。
 
 ## 历史实测记录（v3 收口期，票 Comments 已随票归档于 `404c56e`）
 
@@ -51,15 +55,13 @@
 |---|---|---|---|
 | 浏览器静置 60s 空闲请求数 | **未测** | 缺少浏览器自动化与网络抓包脚本；`--quick` 不启动浏览器 | 启动 `node scripts/dev.mjs` 后打开工作台，用浏览器 DevTools Network 或 Playwright 记录 60s 内请求数；预期除 SSE 外无轮询 |
 | 端到端单文件保存延迟 | **未测** | 没有前端到 Java 到 Go 的计时基准脚本 | 在真实工作台保存单文件时记录 `PUT /api/exercises/{id}/files/save` 的客户端与服务端耗时；或在 Go 层对 `ApplyBatch` 做基准 |
-| 三题 Base+Challenge 全量回归 | **待 CI 复跑** | 已新增 `TestRealDockerBaseChallengeAllProblems`，覆盖三题 × Base/Challenge；Windows 因 Docker Desktop 不支持挂载 Unix socket 跳过，需 Linux CI 验证 | `cd backend/sandbox && CODECRAFT_REAL_DOCKER_TEST=1 go test -count=1 -run TestRealDockerBaseChallengeAllProblems -v ./internal/runner` |
-| Go `-race` | **待 CI 复跑** | 本机 Windows/MinGW 运行时与 Go race 运行时冲突（`0xc0000139`）；heavy lane 已新增 Linux `go test -race ./...` | `cd backend/sandbox && go test -race -count=1 ./...`（Linux） |
-| `node scripts/generate-proto.mjs` | **待 CI 复跑** | 本机没有 `protoc`/Go 插件；heavy lane 已新增“用 Maven 下载的 protoc + pinned 插件重新生成并 `git diff --exit-code`” | `go install ...@v1.36.12` 与 `...@v1.6.2` 后以 `PROTOC=<maven protoc>` 运行脚本；Java stub 由 Maven 编译期生成 |
-| 本地最终 `--quick --build` 全量复跑 | **未完成** | 复审修复后的本地统一门禁在 Java 阶段因宿主内存不足被中止；等价的 CI heavy `node scripts/verify.mjs --build` 已在 `75cd618` 全绿（见“CI 复跑”），本地 Java 全量 148/148 已通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
+| 本地最终 `--quick --build` 全量复跑 | **未完成（本地）** | 复审修复后的本地统一门禁在 Java 阶段因宿主内存不足被中止；等价的 CI heavy `node scripts/verify.mjs --build` 已在 `b23a08c` 全绿（见“CI 复跑”），本地 Java 全量 148/148 已通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
 | 完整 `node scripts/dev.mjs` 全栈 | **未测** | 会在宿主机启动 PostgreSQL/Redis 与长驻 Go/Java/Vite；本次只做模块级验证 | 配置未跟踪 `.env` 后运行 `node scripts/dev.mjs` |
 
 ## 复现约定
 
 - 所有命令均在仓库根目录或标注的子目录执行；Java 使用仓库自带 `mvnw`/`mvnw.cmd`，不依赖全局 Maven。
 - 真实 Docker 证据需要 Linux containers 模式、`codecraft-runner:latest` 镜像，以及可用的 `codecraft_sandbox_internal` 网络（Go 会自动创建或校验）。
+- Linux 宿主上的真实 Docker 测试需设置 `SANDBOX_CONTAINER_USER="$(id -u):$(id -g)"`，使容器与宿主进程 UID/GID 对齐；否则 bind mount 的工作区不可读、HotTestDaemon 的 Unix Socket 不可连接。
 - 含密钥的 `.env` 不进入仓库；台账不记录任何真实密钥或令牌。
 - 新的实测结果应更新本台账并注明日期、环境与基线 commit；未运行的项目保持“未测”，不用替身结果替代真实环境结论。
