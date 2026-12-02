@@ -10,6 +10,7 @@ import ai.codecraft.copilot.CopilotDtos.ConversationDetailView;
 import ai.codecraft.copilot.CopilotDtos.ConversationView;
 import ai.codecraft.copilot.CopilotDtos.FollowupView;
 import ai.codecraft.copilot.CopilotDtos.MessageView;
+import ai.codecraft.copilot.CopilotDtos.PendingApprovalView;
 import ai.codecraft.copilot.CopilotDtos.TaskView;
 import ai.codecraft.copilot.CopilotDtos.ToolCallRecord;
 import ai.codecraft.copilot.CopilotStore.BatchCommitResult;
@@ -118,7 +119,13 @@ public class CopilotAgentLoop {
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, PendingApproval> pendingApprovals = new ConcurrentHashMap<>();
 
-    private record PendingApproval(UUID conversationId, CompletableFuture<ApprovalResult> future) {}
+    private record PendingApproval(
+        UUID conversationId,
+        UUID taskId,
+        String toolName,
+        Map<String, Object> args,
+        CompletableFuture<ApprovalResult> future
+    ) {}
     private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "copilot-lease");
         t.setDaemon(true);
@@ -269,8 +276,23 @@ public class CopilotAgentLoop {
     public ConversationDetailView getDetail(UserSession user, UUID exerciseId, UUID convId) {
         exercises.requireOwned(user.userId(), exerciseId);
         ConversationView conv = store.requireConversation(exerciseId, convId);
+        PendingApprovalView pending = pendingApprovals.entrySet().stream()
+            .filter(entry -> entry.getValue().conversationId().equals(convId))
+            .findFirst()
+            .map(entry -> new PendingApprovalView(
+                entry.getKey(),
+                entry.getValue().conversationId(),
+                entry.getValue().taskId(),
+                entry.getValue().toolName(),
+                entry.getValue().args()))
+            .orElse(null);
         return new ConversationDetailView(
-            conv, store.listMessages(convId), store.listTasks(convId), store.listFollowups(convId), store.listBtw(convId));
+            conv,
+            store.listMessages(convId),
+            store.listTasks(convId),
+            store.listFollowups(convId),
+            store.listBtw(convId),
+            pending);
     }
 
     public TaskView send(UserSession user, UUID exerciseId, UUID convId, String controlToken, String prompt) {
@@ -858,7 +880,7 @@ public class CopilotAgentLoop {
         }
         String approvalId = UUID.randomUUID().toString();
         CompletableFuture<ApprovalResult> future = new CompletableFuture<>();
-        pendingApprovals.put(approvalId, new PendingApproval(convId, future));
+        pendingApprovals.put(approvalId, new PendingApproval(convId, taskId, toolName, args, future));
         store.updateTaskState(taskId, "WAITING_APPROVAL", null, null);
         sseHub.broadcast(exerciseId, "copilot_approval_required", Map.of(
             "approvalId", approvalId,

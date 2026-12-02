@@ -10,12 +10,23 @@ import type {
   CopilotConversationDetail,
   CopilotTask,
   ExerciseSnapshot,
+  PendingApproval,
 } from '@/lib/types';
+import { useWorkspaceStore } from '@/stores/workspace';
 import WorkspaceView from './WorkspaceView.vue';
 
+type SseConnect = (
+  exerciseId: string,
+  onStatus: (status: string) => void,
+  onEvent: (type: string, data: unknown) => void,
+  onReconnect: (signal: AbortSignal) => void,
+) => { close: () => void };
+
 const sseMock = vi.hoisted(() => ({
-  connect: vi.fn(() => ({ close: vi.fn() })),
+  connect: vi.fn<SseConnect>(() => ({ close: vi.fn() })),
 }));
+
+let reconnectHandler: ((signal: AbortSignal) => void) | null = null;
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'ex-1' } }),
@@ -91,6 +102,18 @@ function conversation(): CopilotConversation {
   };
 }
 
+function makeConversation(id = 'conv-1'): CopilotConversation {
+  return {
+    id,
+    exerciseId: 'ex-1',
+    title: 'Chat 1',
+    summaryText: null,
+    summaryThroughSeq: 0,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+}
+
 function runningMainTask(): CopilotTask {
   return {
     id: 'task-1',
@@ -107,9 +130,24 @@ function runningMainTask(): CopilotTask {
   };
 }
 
-function mountView(options: { conversations?: CopilotConversation[]; detail?: CopilotConversationDetail } = {}) {
+function makeDetail(pendingApproval: PendingApproval | null): CopilotConversationDetail {
+  return {
+    conversation: makeConversation(),
+    messages: [],
+    tasks: [],
+    followups: [],
+    btwMessages: [],
+    pendingApproval,
+  };
+}
+
+function mountView(options: {
+  conversations?: CopilotConversation[];
+  detail?: CopilotConversationDetail;
+} = {}) {
   vi.spyOn(modelApi, 'listPersonal').mockResolvedValue([]);
   vi.spyOn(copilotApi, 'listConversations').mockResolvedValue(options.conversations ?? []);
+  vi.spyOn(copilotApi, 'detail').mockResolvedValue(options.detail ?? makeDetail(null));
   vi.spyOn(aiApi, 'listInterviewer').mockResolvedValue([]);
   vi.spyOn(aiApi, 'getReport').mockResolvedValue(null);
   if (options.detail) {
@@ -139,7 +177,12 @@ describe('WorkspaceView async mount ownership', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     sessionStorage.clear();
+    reconnectHandler = null;
     sseMock.connect.mockClear();
+    sseMock.connect.mockImplementation((...args) => {
+      reconnectHandler = args[3];
+      return { close: vi.fn() };
+    });
   });
 
   it('does not open an EventSource when unmounted before control acquisition finishes', async () => {
@@ -208,6 +251,7 @@ describe('WorkspaceView async mount ownership', () => {
         tasks: [runningMainTask()],
         followups: [],
         btwMessages: [],
+        pendingApproval: null,
       },
     });
     await flushPromises();
@@ -221,5 +265,90 @@ describe('WorkspaceView async mount ownership', () => {
       'tok-1',
       '[BTW 结论带回]\nuse a Map',
     );
+  });
+});
+
+describe('WorkspaceView SSE reconnect reconciliation', () => {
+  const pendingApproval: PendingApproval = {
+    approvalId: 'ap-1',
+    conversationId: 'conv-1',
+    taskId: 'task-1',
+    toolName: 'edit_file',
+    args: { path: 'src/main/java/Cart.java' },
+  };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    sessionStorage.clear();
+    reconnectHandler = null;
+    sseMock.connect.mockClear();
+    sseMock.connect.mockImplementation((...args) => {
+      reconnectHandler = args[3];
+      return { close: vi.fn() };
+    });
+  });
+
+  async function mountLoadedView() {
+    vi.spyOn(exerciseApi, 'acquireControl').mockResolvedValue({
+      status: 'ACQUIRED',
+      token: 'tok-1',
+      generation: 1,
+    });
+    vi.spyOn(exerciseApi, 'snapshot').mockResolvedValue(makeSnapshot());
+    const readFile = vi.spyOn(exerciseApi, 'readFile').mockImplementation(async (_id, path) => ({
+      path,
+      content: 'class Cart {}',
+      sha256: 'h3',
+      revision: 3,
+    }));
+    const wrapper = mountView({
+      conversations: [makeConversation()],
+      detail: makeDetail(pendingApproval),
+    });
+    await flushPromises();
+    return { wrapper, readFile };
+  }
+
+  it('clears stream residue, restores pending approval and reloads an opened non-dirty file', async () => {
+    const { wrapper, readFile } = await mountLoadedView();
+    const store = useWorkspaceStore();
+
+    expect(store.openFilePath).toBe('src/main/java/Cart.java');
+    expect(store.pendingApproval).toEqual(pendingApproval);
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    store.copilotStreamText = 'stale delta';
+    store.copilotStreamThinking = 'stale thinking';
+    store.pendingApproval = null;
+
+    expect(reconnectHandler).toBeTypeOf('function');
+    reconnectHandler!(new AbortController().signal);
+    await flushPromises();
+
+    expect(store.copilotStreamText).toBe('');
+    expect(store.copilotStreamThinking).toBe('');
+    expect(store.pendingApproval).toEqual(pendingApproval);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(store.baseContent).toBe('class Cart {}');
+    expect(store.draftContent).toBe('class Cart {}');
+    wrapper.unmount();
+  });
+
+  it('keeps dirty editor content when reconciling after reconnect', async () => {
+    const { wrapper, readFile } = await mountLoadedView();
+    const store = useWorkspaceStore();
+
+    store.draftContent = 'local unsaved edit';
+    expect(store.isDirty).toBe(true);
+    store.copilotStreamText = 'stale delta';
+
+    expect(reconnectHandler).toBeTypeOf('function');
+    reconnectHandler!(new AbortController().signal);
+    await flushPromises();
+
+    expect(store.copilotStreamText).toBe('');
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(store.draftContent).toBe('local unsaved edit');
+    wrapper.unmount();
   });
 });

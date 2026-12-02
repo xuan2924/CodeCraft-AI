@@ -114,6 +114,7 @@ function mountWorkspace(snapshot: ExerciseSnapshot) {
     tasks: [],
     followups: [],
     btwMessages: [],
+    pendingApproval: null,
   });
   vi.spyOn(aiApi, 'listInterviewer').mockResolvedValue([]);
   vi.spyOn(aiApi, 'getReport').mockResolvedValue(null);

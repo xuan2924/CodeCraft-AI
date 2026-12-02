@@ -218,6 +218,7 @@ describe('workspace store SSE payload validation', () => {
       tasks: [],
       followups: [],
       btwMessages: [],
+      pendingApproval: null,
     };
     store.applySseEvent('copilot_message', { id: 1, conversationId: 'conv-1', role: 'ASSISTANT' });
     expect(store.copilotDetail.messages).toHaveLength(0);
@@ -254,6 +255,7 @@ describe('workspace store BTW correlation and errors', () => {
       tasks: [],
       followups: [],
       btwMessages: [],
+      pendingApproval: null,
     };
     return store;
   }

@@ -269,6 +269,7 @@ export interface CopilotConversationDetail {
   tasks: CopilotTask[];
   followups: CopilotFollowup[];
   btwMessages: BtwMessage[];
+  pendingApproval: PendingApproval | null;
 }
 
 export interface PendingApproval {

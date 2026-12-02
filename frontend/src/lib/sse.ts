@@ -58,18 +58,27 @@ export function connectExerciseSse(
   let hasConnectedOnce = false;
   let attempt = 0;
 
+  const reportStatus = (status: SseStatus) => {
+    if (!closed) onStatus(status);
+  };
+
   const open = () => {
     if (closed) return;
-    onStatus(hasConnectedOnce ? 'reconnecting' : 'connecting');
-    es = new EventSource(`/api/exercises/${exerciseId}/events`, { withCredentials: true });
+    reconnectTimer = null;
+    reportStatus(hasConnectedOnce ? 'reconnecting' : 'connecting');
+    const source = new EventSource(`/api/exercises/${exerciseId}/events`, { withCredentials: true });
+    es = source;
+
+    const isCurrent = () => !closed && es === source;
 
     const bind = (eventName: string) => {
-      es?.addEventListener(eventName, (ev: MessageEvent) => {
+      source.addEventListener(eventName, (ev: MessageEvent) => {
+        if (!isCurrent()) return;
         if (eventName === 'connected') {
           const isReconnect = hasConnectedOnce;
           hasConnectedOnce = true;
           attempt = 0;
-          onStatus('connected');
+          reportStatus('connected');
           if (isReconnect) {
             reconcileController?.abort();
             reconcileController = new AbortController();
@@ -89,12 +98,13 @@ export function connectExerciseSse(
       bind(name);
     }
 
-    es.onerror = () => {
+    source.onerror = () => {
       if (closed) return;
-      es?.close();
-      es = null;
-      onStatus('reconnecting');
+      source.close();
+      if (es === source) es = null;
+      reportStatus('reconnecting');
       const delayMs = Math.min(10_000, 500 * Math.pow(2, attempt++));
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(open, delayMs);
     };
   };
@@ -103,8 +113,12 @@ export function connectExerciseSse(
 
   return {
     close() {
+      if (closed) return;
       closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       reconcileController?.abort();
       es?.close();
       es = null;
