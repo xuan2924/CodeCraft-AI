@@ -56,8 +56,6 @@ READY ──start──▶ ACTIVE ──end──▶ ENDED
 
 ## 关键源码入口
 
-- 生命周期与运行：`backend/server/src/main/java/ai/codecraft/exercise/ExerciseService.java`、`ExerciseStore.java`
-- 面试官：`backend/server/src/main/java/ai/codecraft/ai/InterviewerService.java`
-- 评测与报告队列：`backend/server/src/main/java/ai/codecraft/ai/EvaluatorService.java`
-- HTTP 入口：`backend/server/src/main/java/ai/codecraft/exercise/ExerciseController.java`、`backend/server/src/main/java/ai/codecraft/ai/AiController.java`
+- 演练生命周期与运行：`backend/server/src/main/java/ai/codecraft/exercise/`
+- 面试官与评测报告队列：`backend/server/src/main/java/ai/codecraft/ai/`
 - 平台提示：`backend/server/src/main/resources/prompts/platform/authority.txt`

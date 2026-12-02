@@ -35,6 +35,7 @@ import ai.codecraft.model.ModelDtos.ModelProtocol;
 import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.model.ModelDtos.TestConnectionResult;
 import ai.codecraft.model.ModelGateway;
+import ai.codecraft.model.ModelSaveProbeService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
@@ -67,7 +68,8 @@ class AdminAuthzAndOriginBoundaryTest {
     void regularUserIsForbiddenFromTestingPlatformModelDirectly() {
         ModelConfigService configService = mock(ModelConfigService.class);
         ModelGateway gateway = mock(ModelGateway.class);
-        ModelController controller = new ModelController(configService, gateway);
+        ModelController controller = new ModelController(
+            configService, gateway, new ModelSaveProbeService(configService, gateway));
 
         UserSession normalUser = new UserSession(UUID.randomUUID(), "alice", "USER", "hash-user");
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/admin/models/INTERVIEWER/test");
@@ -135,7 +137,8 @@ class AdminAuthzAndOriginBoundaryTest {
         when(gateway.testConnection(adminUser.userId(), target))
             .thenReturn(new TestConnectionResult(true, 42L, "gpt-4o", "ok", null));
 
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new ModelController(configService, gateway))
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(
+                new ModelController(configService, gateway, new ModelSaveProbeService(configService, gateway)))
             .setControllerAdvice(new GlobalExceptionHandler())
             .addInterceptors(new AuthInterceptor(authService))
             .build();
@@ -175,7 +178,8 @@ class AdminAuthzAndOriginBoundaryTest {
 
     @Test
     void traceAndOriginFilterRejectsUnknownLocalhostPortsAndCrossSiteHeaders() throws Exception {
-        TraceAndOriginFilter filter = new TraceAndOriginFilter(propsWithOrigin("http://localhost:5173"));
+        TraceAndOriginFilter filter = new TraceAndOriginFilter(
+            new OriginPolicy(propsWithOrigin("http://localhost:5173")));
 
         for (String blockedOrigin : new String[]{
             "http://localhost:9999",
@@ -226,7 +230,8 @@ class AdminAuthzAndOriginBoundaryTest {
         assertThat(twinChain.getRequest()).isNotNull();
 
         // Non-loopback production origin must not allow localhost at all
-        TraceAndOriginFilter prodFilter = new TraceAndOriginFilter(propsWithOrigin("https://codecraft.example.com"));
+        TraceAndOriginFilter prodFilter = new TraceAndOriginFilter(
+            new OriginPolicy(propsWithOrigin("https://codecraft.example.com")));
         MockHttpServletRequest prodLocalhost = new MockHttpServletRequest("POST", "/api/exercises");
         prodLocalhost.addHeader("Origin", "http://localhost:5173");
         MockHttpServletResponse prodLocalRes = new MockHttpServletResponse();
@@ -245,7 +250,8 @@ class AdminAuthzAndOriginBoundaryTest {
 
     @Test
     void traceAndOriginFilterSanitizesMaliciousRequestIdAndWritesValidJson() throws Exception {
-        TraceAndOriginFilter filter = new TraceAndOriginFilter(propsWithOrigin("http://localhost:5173"));
+        TraceAndOriginFilter filter = new TraceAndOriginFilter(
+            new OriginPolicy(propsWithOrigin("http://localhost:5173")));
         ObjectMapper mapper = new ObjectMapper();
 
         for (String malicious : new String[]{

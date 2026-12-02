@@ -59,9 +59,7 @@
 
 ## 关键源码入口
 
-- 会话与限流：`backend/server/src/main/java/ai/codecraft/redis/RedisStateService.java`
-- 控制权与总线：`backend/server/src/main/java/ai/codecraft/redis/ControlBus.java`、`RedisPubSubConfig.java`
-- SSE：`backend/server/src/main/java/ai/codecraft/redis/SseHub.java`
-- 浏览器请求与重连：`frontend/src/lib/api.ts`、`frontend/src/lib/sse.ts`
-- 终端：`backend/server/src/main/java/ai/codecraft/exercise/TerminalWsHandler.java`、`frontend/src/components/TerminalPane.vue`
-- 恢复：`backend/server/src/main/java/ai/codecraft/copilot/CopilotAgentLoop.java`
+- 会话、限流、控制权、总线与 SSE：`backend/server/src/main/java/ai/codecraft/redis/`
+- 浏览器请求与重连：`frontend/src/lib/`
+- 终端：`backend/server/src/main/java/ai/codecraft/exercise/`、`frontend/src/components/`
+- 任务恢复：`backend/server/src/main/java/ai/codecraft/copilot/`

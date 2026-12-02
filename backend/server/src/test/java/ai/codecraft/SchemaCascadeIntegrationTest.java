@@ -19,6 +19,8 @@ import ai.codecraft.exercise.ExerciseService;
 import ai.codecraft.exercise.ProblemCatalog;
 import ai.codecraft.model.ModelConfigService;
 import ai.codecraft.model.ProxyTokenService;
+import ai.codecraft.model.SecretCipher;
+import ai.codecraft.model.SsrfGuard;
 import ai.codecraft.redis.RedisStateService;
 import ai.codecraft.redis.SseHub;
 import ai.codecraft.sandbox.SandboxGateway;
@@ -59,8 +61,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Integration tests against a real PostgreSQL 17 instance verifying Flyway V1__init.sql migration,
- * ON DELETE CASCADE / SET NULL foreign keys, partial unique indexes, and CHECK constraints.
+ * Integration tests against a real PostgreSQL 17 instance verifying the Flyway baseline plus append-only
+ * migrations, ON DELETE CASCADE / SET NULL foreign keys, partial unique indexes, and CHECK constraints.
  */
 class SchemaCascadeIntegrationTest {
     private static final String TEST_USER = "codecraft";
@@ -107,7 +109,7 @@ class SchemaCascadeIntegrationTest {
             .load();
         flyway.clean();
         var result = flyway.migrate();
-        assertThat(result.migrationsExecuted).isEqualTo(2);
+        assertThat(result.migrationsExecuted).isEqualTo(3);
         jdbc = JdbcClient.create(dataSource);
     }
 
@@ -356,22 +358,50 @@ class SchemaCascadeIntegrationTest {
     }
 
     @Test
+    void recordUsagePersistsFailureOnlyProxyAttemptWithUnknownProtocol() {
+        UUID userId = insertUser("usage-failure");
+        AppProperties props = testProperties(1);
+        ModelConfigService service = new ModelConfigService(jdbc, new SecretCipher(props), new SsrfGuard(props));
+
+        // RATE_LIMITED happens before target resolution, so no ModelTarget exists for this attempt.
+        service.recordUsage(userId, null, "PROXY", null, 0, 0, 0, 5, "RATE_LIMITED");
+
+        var row = jdbc.sql("SELECT protocol, status, scope FROM llm_usage_logs WHERE user_id = ?")
+            .param(userId)
+            .query((rs, i) -> new String[]{rs.getString("protocol"), rs.getString("status"), rs.getString("scope")})
+            .single();
+        assertThat(row[0]).isEqualTo("UNKNOWN");
+        assertThat(row[1]).isEqualTo("RATE_LIMITED");
+        assertThat(row[2]).isEqualTo("PERSONAL");
+    }
+
+    @Test
+    void lateWorkerCannotOverwriteInterruptedTaskAfterLeaseRecovery() {
+        UUID userId = insertUser("lease-recovery");
+        UUID exerciseId = insertExercise(userId, "ACTIVE", null);
+        UUID convId = insertConversation(exerciseId);
+        UUID recoveredTask = insertTask(exerciseId, convId, null, "MAIN", "RUNNING");
+        CopilotStore store = new CopilotStore(jdbc, new ObjectMapper().findAndRegisterModules());
+
+        assertThat(store.recoverExpiredMainTask(recoveredTask, convId, "lease expired")).isPresent();
+        assertThat(store.findTask(recoveredTask).state()).isEqualTo("INTERRUPTED");
+
+        // A late worker from the expired lease must not overwrite the recovered terminal state.
+        store.updateTaskState(recoveredTask, "COMPLETED", "late result", null);
+        assertThat(store.findTask(recoveredTask).state()).isEqualTo("INTERRUPTED");
+        assertThat(store.findTask(recoveredTask).resultSummary()).isNull();
+
+        // Active tasks still transition to terminal states normally.
+        UUID activeTask = insertTask(exerciseId, convId, null, "MAIN", "RUNNING");
+        store.updateTaskState(activeTask, "COMPLETED", "ok", null);
+        assertThat(store.findTask(activeTask).state()).isEqualTo("COMPLETED");
+    }
+
+    @Test
     void exerciseServiceCreateEnforcesMaxUnfinishedLimitConcurrentlyOnPostgres() throws Exception {
         UUID userId = insertUser("grace");
         UserSession session = new UserSession(userId, "grace", "USER", "tok-grace");
-        AppProperties props = new AppProperties(
-            "http://localhost:5173",
-            "problems",
-            "",
-            false,
-            "admin",
-            "admin-test-pass",
-            new AppProperties.Sandbox("default@127.0.0.1:9090", "key"),
-            new AppProperties.Proxy(Duration.ofMinutes(30), "secret"),
-            new AppProperties.Llm(Duration.ofSeconds(10), Duration.ofSeconds(60), 8),
-            new AppProperties.Copilot(20, 8, "", "https://api.tavily.com", Duration.ofSeconds(10)),
-            new AppProperties.Exercise(1)
-        );
+        AppProperties props = testProperties(1);
         ObjectMapper mapper = new ObjectMapper();
         ProblemCatalog catalog = new ProblemCatalog(props, mapper);
         SandboxGateway sandbox = mock(SandboxGateway.class);
@@ -492,6 +522,22 @@ class SchemaCascadeIntegrationTest {
     }
 
     // --- Helpers ---
+
+    private static AppProperties testProperties(int maxUnfinished) {
+        return new AppProperties(
+            "http://localhost:5173",
+            "problems",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            false,
+            "admin",
+            "admin-test-pass",
+            new AppProperties.Sandbox("default@127.0.0.1:9090", "key"),
+            new AppProperties.Proxy(Duration.ofMinutes(30), "secret"),
+            new AppProperties.Llm(Duration.ofSeconds(10), Duration.ofSeconds(60), 8),
+            new AppProperties.Copilot(20, 8, "", "https://api.tavily.com", Duration.ofSeconds(10)),
+            new AppProperties.Exercise(maxUnfinished)
+        );
+    }
 
     private static UUID insertUser(String username) {
         UUID id = UUID.randomUUID();

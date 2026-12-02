@@ -26,6 +26,7 @@ import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.model.ModelDtos.StreamCallbacks;
 import ai.codecraft.model.ModelDtos.TestConnectionResult;
 import ai.codecraft.model.ModelGateway;
+import ai.codecraft.model.ModelSaveProbeService;
 import ai.codecraft.model.SecretCipher;
 import ai.codecraft.model.SsrfGuard;
 import ch.qos.logback.classic.Logger;
@@ -146,7 +147,8 @@ class ModelSaveProbeAndGatewaySafetyTest {
     void personalModelSaveSynchronouslyProbesAndReturnsExplicitResult() {
         ModelConfigService configService = mock(ModelConfigService.class);
         ModelGateway gateway = mock(ModelGateway.class);
-        ModelController controller = new ModelController(configService, gateway);
+        ModelController controller = new ModelController(
+            configService, gateway, new ModelSaveProbeService(configService, gateway));
 
         UserSession user = new UserSession(UUID.randomUUID(), "alice", "USER", "hash-user");
         MockHttpServletRequest httpReq = new MockHttpServletRequest("POST", "/api/models");
@@ -178,7 +180,8 @@ class ModelSaveProbeAndGatewaySafetyTest {
     void platformModelSaveSynchronouslyProbesRoleTargetAndReturnsExplicitResult() {
         ModelConfigService configService = mock(ModelConfigService.class);
         ModelGateway gateway = mock(ModelGateway.class);
-        ModelController controller = new ModelController(configService, gateway);
+        ModelController controller = new ModelController(
+            configService, gateway, new ModelSaveProbeService(configService, gateway));
 
         UserSession admin = new UserSession(UUID.randomUUID(), "root", "ADMIN", "hash-admin");
         MockHttpServletRequest httpReq = new MockHttpServletRequest("PUT", "/api/admin/models/INTERVIEWER");

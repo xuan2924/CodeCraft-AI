@@ -7,6 +7,7 @@ import ai.codecraft.auth.PasswordHasher;
 import ai.codecraft.common.AppProperties;
 import ai.codecraft.common.BusinessException;
 import ai.codecraft.common.ErrorCode;
+import ai.codecraft.common.OriginPolicy;
 import ai.codecraft.common.TraceAndOriginFilter;
 import ai.codecraft.model.ProxyTokenService;
 import ai.codecraft.model.SecretCipher;
@@ -123,7 +124,7 @@ class SecurityInvariantsTest {
 
     @Test
     void traceAndOriginFilterBlocksCrossOriginMutationsAndPropagatesTraceId() throws Exception {
-        TraceAndOriginFilter filter = new TraceAndOriginFilter(props(false));
+        TraceAndOriginFilter filter = new TraceAndOriginFilter(new OriginPolicy(props(false)));
 
         MockHttpServletRequest crossOrigin = new MockHttpServletRequest("POST", "/api/exercises");
         crossOrigin.addHeader("Origin", "https://evil.example");

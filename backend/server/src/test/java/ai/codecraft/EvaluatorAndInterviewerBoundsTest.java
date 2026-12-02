@@ -25,6 +25,7 @@ import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -462,6 +463,56 @@ class EvaluatorAndInterviewerBoundsTest {
         assertThat(msgs.getLast().content().length()).isEqualTo(InterviewerService.MAX_STREAM_CHARS);
     }
 
+    @Test
+    void reportClaimReclaimsStaleRunningButSkipsFreshRunning() {
+        InMemoryDb db = new InMemoryDb();
+        UUID userId = UUID.randomUUID();
+        UUID exerciseId = UUID.randomUUID();
+        UUID freshExerciseId = UUID.randomUUID();
+        db.seedReportRow(exerciseId, "RUNNING", Instant.now().minus(11, ChronoUnit.MINUTES));
+        db.seedReportRow(freshExerciseId, "RUNNING", Instant.now());
+
+        ExerciseService exercises = mock(ExerciseService.class);
+        ProblemCatalog problems = mock(ProblemCatalog.class);
+        ModelConfigService modelConfigs = mock(ModelConfigService.class);
+        ModelGateway gateway = mock(ModelGateway.class);
+        RedisStateService redis = mock(RedisStateService.class);
+        SseHub sseHub = mock(SseHub.class);
+
+        ExerciseView ex = new ExerciseView(
+            exerciseId, userId, "cart-total", "Cart", "default", "ENDED", "BASE", 1,
+            2700, Instant.now().minusSeconds(60), Instant.now(), null, "AUTO", Instant.now(), Instant.now());
+        when(exercises.requireOwned(userId, exerciseId)).thenReturn(ex);
+        when(exercises.requireById(exerciseId)).thenReturn(ex);
+        when(exercises.listTestRuns(exerciseId, 20)).thenReturn(List.of());
+        when(exercises.listFiles(userId, exerciseId))
+            .thenReturn(new FileTreeView(1L, List.of(), Map.of(), List.of("src/main/java")));
+        when(problems.require("cart-total")).thenReturn(new ProblemCatalog.ProblemDefinition(
+            new ProblemCatalog.ProblemSummary("cart-total", "Cart", "Desc", "EASY", "java", 2700,
+                List.of("src/main/java"), 8, 12),
+            "Base", "Chal", 30));
+        when(modelConfigs.resolvePlatformRole("EVALUATOR")).thenReturn(new ModelTarget(
+            UUID.randomUUID(), null, "PLATFORM", "Eval", "OPENAI", ModelProtocol.OPENAI_CHAT,
+            "http://127.0.0.1:11434/v1", "gpt-4.1", "sk-eval", 128000, 4096, false, null, null, 0.1));
+        when(gateway.streamChat(eq(userId), eq(exerciseId), eq("EVALUATOR"), any(), any(), any(), any(), any()))
+            .thenReturn(new ChatResult(AiMessage.from("report"), 10, 0, 5, 1L, 2L));
+
+        EvaluatorService evaluator = new EvaluatorService(
+            db.jdbcClient(), exercises, problems, modelConfigs, gateway, redis, sseHub,
+            directExecutor(), new ObjectMapper());
+
+        // A stale RUNNING row left by a crashed worker is reclaimed and completed.
+        evaluator.generateReport(exerciseId, userId);
+        UserSession user = new UserSession(userId, "erin", "USER", "tok");
+        assertThat(evaluator.getReport(user, exerciseId).orElseThrow().state()).isEqualTo("READY");
+        verify(gateway).streamChat(eq(userId), eq(exerciseId), eq("EVALUATOR"), any(), any(), any(), any(), any());
+
+        // A fresh RUNNING row belongs to another live worker and must not be stolen.
+        evaluator.generateReport(freshExerciseId, userId);
+        assertThat(db.reportState(freshExerciseId)).isEqualTo("RUNNING");
+        verify(gateway, times(1)).streamChat(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
     private static ExecutorService directExecutor() {
         return new AbstractExecutorService() {
             private volatile boolean shutdown;
@@ -500,6 +551,17 @@ class EvaluatorAndInterviewerBoundsTest {
 
         synchronized void seedReportRow(UUID exerciseId, String state) {
             reports.put(exerciseId, new ReportRow(exerciseId, state));
+        }
+
+        synchronized void seedReportRow(UUID exerciseId, String state, Instant updatedAt) {
+            ReportRow row = new ReportRow(exerciseId, state);
+            row.updatedAt = updatedAt;
+            reports.put(exerciseId, row);
+        }
+
+        synchronized String reportState(UUID exerciseId) {
+            ReportRow row = reports.get(exerciseId);
+            return row == null ? null : row.state;
         }
 
         synchronized void seedMessage(UUID exerciseId, String mode, Integer hintLevel, String role, String content) {
@@ -589,7 +651,14 @@ class EvaluatorAndInterviewerBoundsTest {
                 if (row == null) {
                     return 0;
                 }
-                if (norm.contains("AND STATE = 'QUEUED'") && !"QUEUED".equals(row.state)) {
+                if (norm.contains("STATE = 'RUNNING' AND UPDATED_AT < NOW()")) {
+                    boolean claimable = "QUEUED".equals(row.state)
+                        || ("RUNNING".equals(row.state)
+                            && row.updatedAt.isBefore(Instant.now().minus(10, ChronoUnit.MINUTES)));
+                    if (!claimable) {
+                        return 0;
+                    }
+                } else if (norm.contains("AND STATE = 'QUEUED'") && !"QUEUED".equals(row.state)) {
                     return 0;
                 }
                 row.state = "RUNNING";

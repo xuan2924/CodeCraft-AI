@@ -29,8 +29,8 @@ public class TraceAndOriginFilter extends OncePerRequestFilter {
 
     private final OriginPolicy originPolicy;
 
-    public TraceAndOriginFilter(AppProperties properties) {
-        this.originPolicy = new OriginPolicy(properties);
+    public TraceAndOriginFilter(OriginPolicy originPolicy) {
+        this.originPolicy = originPolicy;
     }
 
     @Override

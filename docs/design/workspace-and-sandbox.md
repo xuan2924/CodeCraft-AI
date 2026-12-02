@@ -44,6 +44,7 @@ Go 不连接 PostgreSQL，也不能从 `NOT_FOUND` 推断 Java 侧意图；所�
 - 只读挂载题目根到 `/opt/problems`；**不把题目复制进镜像**，开发容器也永远看不到该挂载。
 - Go 通过 Unix Socket 发送 `problemId`、`target`（`BASE` / `CHALLENGE`）、超时与候选文件；`HotTestDaemon` 只接受候选 `src/main/java/**` 源码，权威测试从题包 `tests/base` 或 `tests/challenge` 复制，用户自写测试不参与判定。
 - 编译在常驻 JVM 内完成；测试在隔离子 JVM 中运行，结果通过独立结果文件回传，避免标准输出伪造或截断。超时会强制终止子进程并返回 `TIMEOUT`；容器异常或取消后销毁该演练容器，下一次重新创建。
+- **已知残余风险**：`HotTestDaemon` 与候选测试在同一容器、同一 UID 下运行，独立结果文件只阻断标准输出伪造，无法阻止同 UID 进程篡改结果文件；该风险由容器隔离、题包只读挂载与一次性容器销毁约束，当前接受为残余风险。
 - 返回 `TestSummary` 的 `state`、通过/失败/错误/跳过计数、编译与测试耗时、编译错误与用例列表。`expectedRevision` 非 0 且与当前版本不一致时返回 `REVISION_CONFLICT`。
 
 ## 常驻开发容器
@@ -51,7 +52,7 @@ Go 不连接 PostgreSQL，也不能从 `NOT_FOUND` 推断 Java 侧意图；所�
 - 每个演练最多一个开发容器，挂载工作树到 `/workspace`、共享缓存到 `/cache`，并挂载代理 Socket 目录到 `/run/codecraft`；不挂载题目、Git 目录或提交收据。
 - 仅接入静态 `internal` Docker 网络；网络缺失时自动创建；已存在但 `internal=false` 时拒绝挂载。容器无公网直连路由。
 - 资源和 CPU/PID 上限来自 `problem.json` 的 `runtime`（Java 创建时校验，Go 再次应用），并保留 `CapDrop=ALL` 与 `no-new-privileges`。
-- 命令通过 `bash -lc` 在 `/workspace` 或受控子目录执行；目录拒绝绝对路径与 `..`。stdout/stderr 有界回传，超时或取消返回 `TIMEOUT` / `CANCELLED`。
+- 命令通过 `bash -lc` 在 `/workspace` 或受控子目录执行；目录拒绝绝对路径与 `..`。stdout/stderr 有界回传，超时或取消返回 `TIMEOUT` / `CANCELLED`。Docker 没有单次 exec 的 kill API：取消只会关闭 exec attach 流，命令是否终止取决于容器内进程与容器生命周期（必要时通过销毁容器终止）。
 - 交互终端使用 TTY exec，支持原始输入、resize 与退出码；终端退出后同样执行外部变更同步。
 - 容器空闲由后台回收；启动时按 `codecraft.managed=true` 标签清扫遗留容器。节点以信号量限制并发容器数，销毁确认后才释放槽位。
 
@@ -79,9 +80,8 @@ Go 错误到 Java 错误码的稳定映射：
 
 ## 关键源码入口
 
-- 工作区：`backend/sandbox/internal/workspace/manager.go`、`git_worker.go`
-- 容器与代理：`backend/sandbox/internal/runner/docker_pool.go`、`proxy_bridge.go`
-- gRPC 服务：`backend/sandbox/internal/server/grpc_server.go`
+- 工作区与 Git：`backend/sandbox/internal/workspace/`
+- 容器、代理桥与测试执行器：`backend/sandbox/internal/runner/`
+- gRPC 服务：`backend/sandbox/internal/server/`
 - Java 路由与网关：`backend/server/src/main/java/ai/codecraft/sandbox/`
 - 题包：`problems/<id>/problem.json`
-- 测试执行器：`runner/HotTestDaemon.java`、`runner/JunitForkRunner.java`

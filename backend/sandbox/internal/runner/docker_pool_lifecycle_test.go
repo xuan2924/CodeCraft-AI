@@ -300,6 +300,90 @@ func TestEnsureTestContainerDedupesConcurrentCreationPerExercise(t *testing.T) {
 	}
 }
 
+func TestEnsureContainerCreationCompletingDuringCloseFailsWaitersAndDestroysContainer(t *testing.T) {
+	gate := make(chan struct{})
+	createStarted := make(chan struct{}, 1)
+	cli := &fakeDockerClient{createGate: gate, onCreateStart: createStarted}
+	p := newTestDockerPool(t, cli, newFakeClock(time.Unix(1_700_000_000, 0)), 2)
+
+	type result struct {
+		mc  *managedContainer
+		err error
+	}
+	firstResult := make(chan result, 1)
+	go func() {
+		mc, err := p.ensureTestContainer(context.Background(), "ex-close-race", "cart-total")
+		firstResult <- result{mc, err}
+	}()
+	<-createStarted
+
+	secondResult := make(chan result, 1)
+	go func() {
+		mc, err := p.ensureTestContainer(context.Background(), "ex-close-race", "cart-total")
+		secondResult <- result{mc, err}
+	}()
+
+	// Deterministically wait until the second caller is blocked on the shared creation.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p.mu.Lock()
+		pending := p.creating[creationKey("test", "ex-close-race")]
+		waiters := 0
+		if pending != nil {
+			waiters = pending.waiters
+		}
+		p.mu.Unlock()
+		if waiters >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second ensureTestContainer caller never registered as a waiter")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		p.Close(context.Background())
+		close(closeDone)
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		p.mu.Lock()
+		closed := p.closed
+		p.mu.Unlock()
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pool did not enter closed state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Creation completes only after Close won the race.
+	close(gate)
+	first := <-firstResult
+	second := <-secondResult
+	<-closeDone
+
+	if first.err == nil || second.err == nil {
+		t.Fatalf("expected both callers to observe pool-closed error, got %v and %v", first.err, second.err)
+	}
+	if first.mc != nil || second.mc != nil {
+		t.Fatalf("waiters must not receive a container that is being destroyed")
+	}
+	if got := cli.removedIDs(); len(got) != 1 {
+		t.Fatalf("expected the discarded container to be destroyed, removed=%v", got)
+	}
+	if semaphoreLen(p) != 0 {
+		t.Fatalf("expected node slot released after confirmed discard, held=%d", semaphoreLen(p))
+	}
+	if got := p.ActiveContainers(); got != 0 {
+		t.Fatalf("discarded container must not enter the pool, active=%d", got)
+	}
+}
+
 func TestEvictIdleUsesInjectedClockAndReleasesSlotAfterRemoval(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	clock := newFakeClock(now)

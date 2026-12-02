@@ -415,7 +415,7 @@ public class CopilotStore {
                 UPDATE copilot_tasks
                 SET state = ?, result_summary = coalesce(?, result_summary),
                     error_message = coalesce(?, error_message), finished_at = now()
-                WHERE id = ?
+                WHERE id = ? AND state IN ('RUNNING', 'WAITING_APPROVAL')
                 """)
                 .params(state, summary, errorMessage, taskId)
                 .update();
