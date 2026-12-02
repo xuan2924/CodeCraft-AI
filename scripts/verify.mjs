@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -322,13 +323,100 @@ function runDocsChecks() {
   return sorted.length === 0 ? 0 : 1;
 }
 
-function execStep(title, cmd, args, cwd) {
+// Windows .cmd wrappers (npm, mvnw) need cmd.exe; native .exe tools run without a shell.
+function windowsCmd(cmd, args) {
+  if (!isWin) return { cmd, args };
+  if (cmd === 'npm') return { cmd: 'cmd.exe', args: ['/d', '/s', '/c', 'npm', ...args] };
+  if (cmd === './mvnw') return { cmd: 'cmd.exe', args: ['/d', '/s', '/c', '.\\mvnw.cmd', ...args] };
+  return { cmd, args };
+}
+
+function runStep(title, cmd, args, cwd) {
   console.log(`\n=== ${title} ===`);
-  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell: isWin });
+  const invocation = windowsCmd(cmd, args);
+  const res = spawnSync(invocation.cmd, invocation.args, { cwd, stdio: 'inherit' });
+  if (res.error) {
+    console.error(`FAILED: ${title}: ${res.error.message}`);
+    return 1;
+  }
   if (res.status !== 0) {
     console.error(`FAILED: ${title}`);
-    process.exit(res.status ?? 1);
+    return res.status ?? 1;
   }
+  return 0;
+}
+
+function execStep(title, cmd, args, cwd) {
+  const status = runStep(title, cmd, args, cwd);
+  if (status !== 0) process.exit(status);
+}
+
+function versionDirs(repo, artifact) {
+  const dir = join(repo, artifact);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+}
+
+function jarIn(repo, artifact, version) {
+  const dir = join(repo, artifact, version);
+  if (!existsSync(dir)) return null;
+  const jar = readdirSync(dir).find((name) =>
+    name.endsWith('.jar') && !name.endsWith('-sources.jar') && !name.endsWith('-javadoc.jar'));
+  return jar ? join(dir, jar) : null;
+}
+
+// runner/JunitForkRunner.java compiles against the JUnit Platform API. The Docker
+// image pins JUNIT_VERSION; use the same version from the local Maven repo (the
+// Java step above already resolved it) and fall back to the newest 1.x set.
+function runnerClasspath() {
+  const repo = process.env.MAVEN_REPO_LOCAL || join(homedir(), '.m2', 'repository');
+  const pinned = readFileSync(join(root, 'runner/Dockerfile'), 'utf8').match(/ARG\s+JUNIT_VERSION=([\d.]+)/)?.[1];
+  const artifacts = ['junit-platform-launcher', 'junit-platform-engine', 'junit-platform-commons'];
+  const candidates = versionDirs(repo, 'org/junit/platform/junit-platform-launcher')
+    .filter((version) => version.startsWith('1.'));
+  if (pinned && !candidates.includes(pinned)) candidates.unshift(pinned);
+  let platform = null;
+  for (const version of candidates) {
+    const jars = artifacts.map((artifact) => jarIn(repo, `org/junit/platform/${artifact}`, version));
+    if (jars.every(Boolean)) {
+      platform = jars;
+      break;
+    }
+  }
+  if (!platform) return null;
+  const extras = ['org/opentest4j/opentest4j', 'org/apiguardian/apiguardian-api']
+    .map((artifact) => versionDirs(repo, artifact).map((version) => jarIn(repo, artifact, version)).find(Boolean))
+    .filter(Boolean);
+  return [...platform, ...extras].join(isWin ? ';' : ':');
+}
+
+function compileRunnerSources() {
+  const sources = listFiles('runner', '.java');
+  if (sources.length === 0) {
+    console.error('No runner/*.java sources found to compile.');
+    process.exit(1);
+  }
+  const classpath = runnerClasspath();
+  if (!classpath) {
+    console.error('Could not locate JUnit Platform jars in the local Maven repository (run the Java step first).');
+    process.exit(1);
+  }
+  const outDir = mkdtempSync(join(tmpdir(), 'codecraft-runner-'));
+  let status;
+  try {
+    status = runStep(
+      'L2 Hot Runner (javac compile)',
+      'javac',
+      ['--release', '21', '-proc:none', '-encoding', 'UTF-8', '-cp', classpath, '-d', outDir, ...sources],
+      root,
+    );
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+  if (status !== 0) process.exit(status);
 }
 
 function countLoc(dir, exts, skip = () => false) {
@@ -355,13 +443,16 @@ if (docsMode) {
 }
 
 // 1. Java checkstyle + compile + unit tests
-execStep('Java Server (checkstyle + unit tests)', 'mvn', ['-q', 'test'], resolve(root, 'backend/server'));
+execStep('Java Server (checkstyle + unit tests)', './mvnw', ['-q', 'test'], resolve(root, 'backend/server'));
 
-// 2. Go vet + unit tests + build
-execStep('Go Sandbox (vet + unit tests)', 'go', ['test', './...'], resolve(root, 'backend/sandbox'));
+// 2. L2 runner sources compile against the pinned JUnit Platform API
+compileRunnerSources();
+
+// 3. Go unit tests + vet
+execStep('Go Sandbox (unit tests)', 'go', ['test', './...'], resolve(root, 'backend/sandbox'));
 execStep('Go Sandbox (vet)', 'go', ['vet', './...'], resolve(root, 'backend/sandbox'));
 
-// 3. Frontend typecheck + lint + unit tests + production build
+// 4. Frontend typecheck + lint + unit tests + production build
 execStep('Frontend (typecheck)', 'npm', ['run', 'typecheck'], resolve(root, 'frontend'));
 execStep('Frontend (lint)', 'npm', ['run', 'lint'], resolve(root, 'frontend'));
 execStep('Frontend (unit tests)', 'npm', ['run', 'test:unit'], resolve(root, 'frontend'));
@@ -369,18 +460,24 @@ if (!quick || process.argv.includes('--build')) {
   execStep('Frontend (production build)', 'npm', ['run', 'build'], resolve(root, 'frontend'));
   const indexHtml = readFileSync(resolve(root, 'frontend/dist/index.html'), 'utf8');
   const match = indexHtml.match(/src="\/assets\/([^"]+\.js)"/);
-  if (match) {
-    const entryFile = match[1];
-    const kb = statSync(resolve(root, 'frontend/dist/assets', entryFile)).size / 1024;
-    console.log(`Frontend entry chunk ${entryFile}: ${kb.toFixed(1)} KB (budget <= 300 KB)`);
-    if (kb > 300) {
-      console.error(`Entry bundle ${kb.toFixed(1)} KB exceeds 300 KB budget!`);
-      process.exit(1);
-    }
+  if (!match) {
+    console.error('Could not find the frontend entry chunk in frontend/dist/index.html; the 300 KB budget cannot be verified.');
+    process.exit(1);
+  }
+  const entryPath = resolve(root, 'frontend/dist/assets', match[1]);
+  if (!existsSync(entryPath)) {
+    console.error(`Frontend entry chunk ${match[1]} is missing from frontend/dist/assets; the 300 KB budget cannot be verified.`);
+    process.exit(1);
+  }
+  const kb = statSync(entryPath).size / 1024;
+  console.log(`Frontend entry chunk ${match[1]}: ${kb.toFixed(1)} KB (budget <= 300 KB)`);
+  if (kb > 300) {
+    console.error(`Entry bundle ${kb.toFixed(1)} KB exceeds 300 KB budget!`);
+    process.exit(1);
   }
 }
 
-// 4. Production LOC audit
+// 5. Production LOC audit
 const javaStats = countLoc(resolve(root, 'backend/server/src/main/java'), ['.java']);
 const sqlStats = countLoc(resolve(root, 'backend/server/src/main/resources/db'), ['.sql']);
 const goStats = countLoc(resolve(root, 'backend/sandbox'), ['.go'], (f, n) =>
