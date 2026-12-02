@@ -180,6 +180,10 @@ public class TerminalWsHandler extends TextWebSocketHandler {
     }
 
     private UserSession authenticate(WebSocketSession ws) {
+        Object preAuthenticated = ws.getAttributes().get(AuthInterceptor.SESSION_ATTR);
+        if (preAuthenticated instanceof UserSession session) {
+            return session;
+        }
         List<String> cookieHeaders = ws.getHandshakeHeaders().get("Cookie");
         if (cookieHeaders != null) {
             for (String header : cookieHeaders) {
