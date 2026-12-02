@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -33,6 +34,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class CopilotStore {
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
+
+    public record StartedMainTask(TaskView task, MessageView userMessage, List<MessageView> closedMessages) {}
+
+    public record ToolResultDraft(String toolCallId, String toolName, String content, UUID subagentTaskId) {}
+
+    public record BatchCommitResult(List<MessageView> persistedMessages, TaskView updatedTask) {}
+
+    public record MainRecoveryResult(List<MessageView> closedMessages, TaskView mainTask, List<TaskView> interruptedSubagents) {}
 
     public CopilotStore(JdbcClient jdbc, ObjectMapper mapper) {
         this.jdbc = jdbc;
@@ -108,20 +117,12 @@ public class CopilotStore {
         String providerProtocol,
         UUID subagentTaskId
     ) {
-        int nextSeq = nextSeq(convId);
-        UUID id = UUID.randomUUID();
-        String tcJson = (toolCalls == null || toolCalls.isEmpty()) ? null : AppConfig.toJson(mapper, toolCalls);
-        jdbc.sql("""
-            INSERT INTO copilot_messages
-              (id, conversation_id, seq, role, content, thinking, tool_calls_json,
-               tool_call_id, tool_name, provider_protocol, subagent_task_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
-            """)
-            .params(id, convId, nextSeq, role, content == null ? "" : content, thinking,
-                tcJson, toolCallId, toolName, providerProtocol, subagentTaskId)
-            .update();
-        jdbc.sql("UPDATE copilot_conversations SET updated_at = now() WHERE id = ?").param(convId).update();
-        return findMessage(id);
+        lockConversation(convId);
+        int seq = nextSeqUnlocked(convId);
+        MessageView msg = appendMessageInTx(
+            convId, seq, role, content, thinking, toolCalls, toolCallId, toolName, providerProtocol, subagentTaskId);
+        touchConversation(convId);
+        return msg;
     }
 
     /**
@@ -130,6 +131,203 @@ public class CopilotStore {
      */
     @Transactional
     public List<MessageView> closeOpenToolCalls(UUID convId, String reason) {
+        lockConversation(convId);
+        List<MessageView> added = closeOpenToolCallsInTx(convId, reason);
+        if (!added.isEmpty()) {
+            touchConversation(convId);
+        }
+        return added;
+    }
+
+    /**
+     * Atomically locks the conversation row, verifies no MAIN task is active, closes any dangling tool_calls,
+     * appends the USER prompt message, and creates the new MAIN task in a single transaction.
+     */
+    @Transactional
+    public StartedMainTask startMainTaskAtomically(UUID exerciseId, UUID convId, String prompt) {
+        lockConversation(convId);
+        if (findActiveMainTask(convId).isPresent()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Copilot task already running; use steer or follow-up");
+        }
+        List<MessageView> closed = closeOpenToolCallsInTx(convId, "INTERRUPTED");
+        int seq = nextSeqUnlocked(convId);
+        MessageView userMsg = appendMessageInTx(
+            convId, seq, "USER", prompt, null, null, null, null, null, null);
+        touchConversation(convId);
+        TaskView task = createTaskInTx(exerciseId, convId, null, "MAIN", prompt);
+        return new StartedMainTask(task, userMsg, closed);
+    }
+
+    /**
+     * Atomically persists an ASSISTANT turn (with optional tool_calls), its executed TOOL results,
+     * any synthetic closure TOOL results (CANCELLED / STEERED / INTERRUPTED), optional steer USER message,
+     * and optional terminal task state transition in a single transaction under a conversation row lock.
+     */
+    @Transactional
+    public BatchCommitResult commitAssistantTurnBatch(
+        UUID convId,
+        UUID taskId,
+        String assistantContent,
+        String assistantThinking,
+        List<ToolCallRecord> toolCalls,
+        String providerProtocol,
+        List<ToolResultDraft> executedToolResults,
+        String closureReason,
+        String steerPrompt,
+        String terminalState,
+        String errorMessage
+    ) {
+        lockConversation(convId);
+        int seq = nextSeqUnlocked(convId);
+        List<MessageView> persisted = new ArrayList<>();
+        persisted.add(appendMessageInTx(
+            convId, seq++, "ASSISTANT", assistantContent, assistantThinking,
+            toolCalls, null, null, providerProtocol, null));
+
+        Set<String> closedIds = new HashSet<>();
+        if (executedToolResults != null) {
+            for (ToolResultDraft tr : executedToolResults) {
+                persisted.add(appendMessageInTx(
+                    convId, seq++, "TOOL", tr.content(), null, null,
+                    tr.toolCallId(), tr.toolName(), null, tr.subagentTaskId()));
+                if (tr.toolCallId() != null) {
+                    closedIds.add(tr.toolCallId());
+                }
+            }
+        }
+        if (closureReason != null && toolCalls != null && !toolCalls.isEmpty()) {
+            String body = closureBody(closureReason);
+            for (ToolCallRecord tc : toolCalls) {
+                if (!closedIds.contains(tc.id())) {
+                    persisted.add(appendMessageInTx(
+                        convId, seq++, "TOOL", body, null, null, tc.id(), tc.name(), null, null));
+                }
+            }
+        }
+        if (steerPrompt != null && !steerPrompt.isBlank()) {
+            persisted.add(appendMessageInTx(
+                convId, seq++, "USER", steerPrompt, null, null, null, null, null, null));
+        }
+        touchConversation(convId);
+
+        TaskView updatedTask = null;
+        if (terminalState != null) {
+            updateTaskStateInTx(taskId, terminalState, null, errorMessage);
+            updatedTask = findTask(taskId);
+        }
+        return new BatchCommitResult(persisted, updatedTask);
+    }
+
+    /**
+     * Atomically closes any open tool_calls on the conversation and transitions the task state.
+     */
+    @Transactional
+    public BatchCommitResult closeOpenToolCallsAndFinishTask(
+        UUID convId,
+        UUID taskId,
+        String closureReason,
+        String terminalState,
+        String summary,
+        String errorMessage
+    ) {
+        lockConversation(convId);
+        List<MessageView> closed = closureReason == null ? List.of() : closeOpenToolCallsInTx(convId, closureReason);
+        if (!closed.isEmpty()) {
+            touchConversation(convId);
+        }
+        updateTaskStateInTx(taskId, terminalState, summary, errorMessage);
+        return new BatchCommitResult(closed, findTask(taskId));
+    }
+
+    /**
+     * Atomically recovers an expired MAIN task: closes parent open tool_calls once, marks the MAIN task INTERRUPTED,
+     * and marks any still-active child SUBAGENT tasks INTERRUPTED without double-closing parent messages.
+     */
+    @Transactional
+    public Optional<MainRecoveryResult> recoverExpiredMainTask(UUID taskId, UUID convId, String errorMessage) {
+        lockConversation(convId);
+        TaskView current = findTask(taskId);
+        if (!isTaskActive(current.state())) {
+            return Optional.empty();
+        }
+        List<MessageView> closed = closeOpenToolCallsInTx(convId, "INTERRUPTED");
+        if (!closed.isEmpty()) {
+            touchConversation(convId);
+        }
+        updateTaskStateInTx(taskId, "INTERRUPTED", null, errorMessage);
+
+        List<UUID> activeChildIds = jdbc.sql("""
+            SELECT id FROM copilot_tasks
+            WHERE parent_task_id = ? AND kind = 'SUBAGENT' AND state IN ('RUNNING', 'WAITING_APPROVAL')
+            """)
+            .param(taskId)
+            .query((rs, row) -> UUID.fromString(rs.getString("id")))
+            .list();
+        List<TaskView> updatedSubs = new ArrayList<>();
+        for (UUID childId : activeChildIds) {
+            updateTaskStateInTx(childId, "INTERRUPTED", null, errorMessage);
+            updatedSubs.add(findTask(childId));
+        }
+        return Optional.of(new MainRecoveryResult(closed, findTask(taskId), updatedSubs));
+    }
+
+    /**
+     * Atomically marks an orphaned SUBAGENT task INTERRUPTED without modifying the parent conversation's messages.
+     */
+    @Transactional
+    public Optional<TaskView> recoverExpiredSubagentTask(UUID taskId, UUID convId, String errorMessage) {
+        lockConversation(convId);
+        TaskView current = findTask(taskId);
+        if (!isTaskActive(current.state())) {
+            return Optional.empty();
+        }
+        updateTaskStateInTx(taskId, "INTERRUPTED", null, errorMessage);
+        return Optional.of(findTask(taskId));
+    }
+
+    private static boolean isTaskActive(String state) {
+        return "RUNNING".equals(state) || "WAITING_APPROVAL".equals(state);
+    }
+
+    private void lockConversation(UUID convId) {
+        jdbc.sql("SELECT id FROM copilot_conversations WHERE id = ? FOR UPDATE")
+            .param(convId)
+            .query((rs, row) -> rs.getString("id"))
+            .optional()
+            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Copilot conversation not found"));
+    }
+
+    private void touchConversation(UUID convId) {
+        jdbc.sql("UPDATE copilot_conversations SET updated_at = now() WHERE id = ?").param(convId).update();
+    }
+
+    private MessageView appendMessageInTx(
+        UUID convId,
+        int seq,
+        String role,
+        String content,
+        String thinking,
+        List<ToolCallRecord> toolCalls,
+        String toolCallId,
+        String toolName,
+        String providerProtocol,
+        UUID subagentTaskId
+    ) {
+        UUID id = UUID.randomUUID();
+        String tcJson = (toolCalls == null || toolCalls.isEmpty()) ? null : AppConfig.toJson(mapper, toolCalls);
+        jdbc.sql("""
+            INSERT INTO copilot_messages
+              (id, conversation_id, seq, role, content, thinking, tool_calls_json,
+               tool_call_id, tool_name, provider_protocol, subagent_task_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
+            """)
+            .params(id, convId, seq, role, content == null ? "" : content, thinking,
+                tcJson, toolCallId, toolName, providerProtocol, subagentTaskId)
+            .update();
+        return findMessage(id);
+    }
+
+    private List<MessageView> closeOpenToolCallsInTx(UUID convId, String reason) {
         List<MessageView> msgs = listMessages(convId);
         if (msgs.isEmpty()) {
             return List.of();
@@ -155,17 +353,24 @@ public class CopilotStore {
                 closedIds.add(m.toolCallId());
             }
         }
+        int seq = nextSeqUnlocked(convId);
         List<MessageView> added = new ArrayList<>();
         for (ToolCallRecord tc : msgs.get(lastAssistantIdx).toolCalls()) {
             if (!closedIds.contains(tc.id())) {
-                String body = "{\"status\":\"" + reason + "\",\"message\":\"Tool call closed due to " + reason + "\"}";
-                added.add(appendMessage(convId, "TOOL", body, null, null, tc.id(), tc.name(), null, null));
+                String body = closureBody(reason);
+                added.add(appendMessageInTx(convId, seq++, "TOOL", body, null, null, tc.id(), tc.name(), null, null));
             }
         }
         return added;
     }
 
-    private int nextSeq(UUID convId) {
+    private String closureBody(String reason) {
+        return AppConfig.toJson(mapper, Map.of(
+            "status", reason,
+            "message", "Tool call closed due to " + reason));
+    }
+
+    private int nextSeqUnlocked(UUID convId) {
         Integer max = jdbc.sql("SELECT coalesce(max(seq), 0) FROM copilot_messages WHERE conversation_id = ?")
             .param(convId).query(Integer.class).single();
         return (max == null ? 0 : max) + 1;
@@ -183,6 +388,10 @@ public class CopilotStore {
     // --- Tasks ---
 
     public TaskView createTask(UUID exerciseId, UUID convId, UUID parentTaskId, String kind, String prompt) {
+        return createTaskInTx(exerciseId, convId, parentTaskId, kind, prompt);
+    }
+
+    private TaskView createTaskInTx(UUID exerciseId, UUID convId, UUID parentTaskId, String kind, String prompt) {
         UUID id = UUID.randomUUID();
         jdbc.sql("""
             INSERT INTO copilot_tasks (id, exercise_id, conversation_id, parent_task_id, kind, state, prompt)
@@ -194,6 +403,10 @@ public class CopilotStore {
     }
 
     public void updateTaskState(UUID taskId, String state, String summary, String errorMessage) {
+        updateTaskStateInTx(taskId, state, summary, errorMessage);
+    }
+
+    private void updateTaskStateInTx(UUID taskId, String state, String summary, String errorMessage) {
         boolean terminal = !"RUNNING".equals(state) && !"WAITING_APPROVAL".equals(state);
         if (terminal) {
             jdbc.sql("""
@@ -238,11 +451,22 @@ public class CopilotStore {
             .param(convId).query(this::mapTask).optional();
     }
 
+    public List<TaskView> listActiveMainTasks() {
+        return jdbc.sql("""
+            SELECT id, exercise_id, conversation_id, parent_task_id, kind, state, prompt,
+                   result_summary, error_message, started_at, finished_at
+            FROM copilot_tasks WHERE kind = 'MAIN' AND state IN ('RUNNING', 'WAITING_APPROVAL')
+            ORDER BY started_at ASC
+            """)
+            .query(this::mapTask).list();
+    }
+
     public List<TaskView> listAllActiveTasks() {
         return jdbc.sql("""
             SELECT id, exercise_id, conversation_id, parent_task_id, kind, state, prompt,
                    result_summary, error_message, started_at, finished_at
             FROM copilot_tasks WHERE state IN ('RUNNING', 'WAITING_APPROVAL')
+            ORDER BY CASE WHEN kind = 'MAIN' THEN 0 ELSE 1 END, started_at ASC
             """)
             .query(this::mapTask).list();
     }
