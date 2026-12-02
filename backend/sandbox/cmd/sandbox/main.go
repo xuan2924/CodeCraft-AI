@@ -1,91 +1,123 @@
 package main
 
 import (
-	"flag"
+	"context"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/signal"
-	"runtime"
 	"strconv"
 	"syscall"
+	"time"
 
-	"codecraft.local/sandbox/internal/status"
+	sandboxv1 "codecraft.local/sandbox/internal/gen"
+	"codecraft.local/sandbox/internal/runner"
+	"codecraft.local/sandbox/internal/server"
 	"codecraft.local/sandbox/internal/workspace"
 	"google.golang.org/grpc"
 )
 
 func main() {
-	containerMode := flag.Bool("container", false, "listen inside a Linux container; publish only on host loopback")
-	flag.Parse()
-	if err := run(*containerMode); err != nil {
-		log.Fatal(err)
+	listenAddr := envOr("SANDBOX_LISTEN", "127.0.0.1:9090")
+	nodeID := envOr("SANDBOX_NODE_ID", "default")
+	dataDir := envOr("SANDBOX_DATA_DIR", ".sandbox-data")
+	problemsDir := envOr("PROBLEMS_DIR", "problems")
+	runnerImage := envOr("SANDBOX_RUNNER_IMAGE", "codecraft-runner:latest")
+	devImage := envOr("SANDBOX_DEV_IMAGE", runnerImage)
+	internalNet := envOr("SANDBOX_INTERNAL_NETWORK", "codecraft_sandbox_internal")
+	javaInternalURL := envOr("JAVA_INTERNAL_URL", "http://127.0.0.1:8080")
+	rpcKey := os.Getenv("SANDBOX_RPC_KEY")
+	maxContainers, err := parsePositiveInt(envOr("SANDBOX_MAX_CONTAINERS", "16"))
+	if err != nil {
+		log.Fatalf("invalid SANDBOX_MAX_CONTAINERS: %v", err)
+	}
+
+	wsMgr, err := workspace.NewManager(dataDir, problemsDir)
+	if err != nil {
+		log.Fatalf("init workspace manager: %v", err)
+	}
+	defer wsMgr.Close()
+
+	ctx := context.Background()
+	pool, err := runner.NewDockerPool(ctx, runner.Config{
+		DataDir:         dataDir,
+		ProblemsDir:     problemsDir,
+		RunnerImage:     runnerImage,
+		DevImage:        devImage,
+		InternalNetwork: internalNet,
+		JavaInternalURL: javaInternalURL,
+		RpcKey:          rpcKey,
+		MaxContainers:   maxContainers,
+		LookupRuntime: func(problemID string) (runner.RuntimeLimits, bool) {
+			spec, ok := wsMgr.Problem(problemID)
+			if !ok {
+				return runner.RuntimeLimits{}, false
+			}
+			return runner.RuntimeLimits{
+				CPUs:      spec.Runtime.CPUs,
+				MemoryMiB: int64(spec.Runtime.MemoryMiB),
+				PIDs:      int64(spec.Runtime.PIDs),
+			}, true
+		},
+	})
+	if err != nil {
+		log.Fatalf("init docker pool: %v", err)
+	}
+
+	grpcSrv := grpc.NewServer(
+		grpc.MaxRecvMsgSize(32*1024*1024),
+		grpc.MaxSendMsgSize(32*1024*1024),
+		grpc.UnaryInterceptor(server.AuthUnaryInterceptor(rpcKey)),
+		grpc.StreamInterceptor(server.AuthStreamInterceptor(rpcKey)),
+	)
+	sandboxv1.RegisterSandboxServiceServer(grpcSrv, server.New(nodeID, wsMgr, pool))
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", listenAddr, err)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-sigCh
+		log.Printf("received %s, shutting down sandbox node %s...", sig, nodeID)
+		done := make(chan struct{})
+		go func() {
+			grpcSrv.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			grpcSrv.Stop()
+		}
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		pool.Close(cleanCtx)
+	}()
+
+	log.Printf("CodeCraft sandbox node=%s listening on %s (problems=%v)", nodeID, listenAddr, wsMgr.LoadedProblems())
+	if err := grpcSrv.Serve(ln); err != nil {
+		log.Fatalf("grpc serve: %v", err)
 	}
 }
 
-func run(containerMode bool) error {
-	port := os.Getenv("SANDBOX_PORT")
-	if port == "" {
-		port = "9090"
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
 	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number < 1 || number > 65535 {
-		return fmt.Errorf("SANDBOX_PORT must be an integer from 1 to 65535")
-	}
-	host := "127.0.0.1"
-	if containerMode {
-		if runtime.GOOS != "linux" {
-			return fmt.Errorf("container mode requires Linux")
-		}
-		storage, err := acquireStorage()
-		if err != nil {
-			return err
-		}
-		defer storage.Close()
-		// Docker publishes this container port only on host loopback.
-		host = "0.0.0.0"
-		if bind := os.Getenv("SANDBOX_RPC_BIND"); bind != "" {
-			if net.ParseIP(bind) == nil {
-				return fmt.Errorf("SANDBOX_RPC_BIND must be an IP address")
-			}
-			host = bind
-		}
-	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	return def
+}
+
+func parsePositiveInt(value string) (int, error) {
+	n, err := strconv.Atoi(value)
 	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return 0, fmt.Errorf("parse %q: %w", value, err)
 	}
-	defer listener.Close()
-	var options []grpc.ServerOption
-	if containerMode {
-		options = append(options, grpc.MaxRecvMsgSize(workspace.MaxBatchRequestBytes))
+	if n <= 0 {
+		return 0, fmt.Errorf("must be positive: %d", n)
 	}
-	server := status.NewServer(options...)
-	if containerMode {
-		closeExecution, err := registerWorkspace(server, os.Getenv("SANDBOX_RPC_KEY"), os.Getenv("SANDBOX_EXECUTION_VOLUME"))
-		if err != nil {
-			_ = closeExecution()
-			return err
-		}
-		defer func() {
-			if err := closeExecution(); err != nil {
-				log.Print("execution shutdown requires reconciliation")
-			}
-		}()
-	}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stop)
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	log.Print("sandbox liveness listening; workspace and execution readiness are not certified")
-	select {
-	case err := <-done:
-		server.Stop()
-		return err
-	case <-stop:
-		server.Stop()
-		return <-done
-	}
+	return n, nil
 }

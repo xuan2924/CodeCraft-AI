@@ -1,0 +1,53 @@
+{
+    "id":  "sliding-window-rate-limiter",
+    "title":  "多维度滑动窗口限流器",
+    "challengeTitle":  "动态限额与突发预留",
+    "difficulty":  "MEDIUM",
+    "language":  "java",
+    "durationSeconds":  3600,
+    "editableRoots":  [
+                          "src/main/java",
+                          "src/test/java"
+                      ],
+    "runtime":  {
+                    "cpus":  1,
+                    "memoryMiB":  768,
+                    "pids":  128,
+                    "timeoutSeconds":  60
+                },
+    "suites":  {
+                   "base":  {
+                                "className":  "limiter.SlidingWindowTest",
+                                "tests":  [
+                                              "admitsFirstDebit",
+                                              "denialDoesNotConsume",
+                                              "exactBoundaryExpires",
+                                              "expiresDebitsSeparately",
+                                              "keysAreTuples",
+                                              "validatesArguments",
+                                              "arithmeticDoesNotWrap",
+                                              "rollbackCannotShortenWindow",
+                                              "concurrentQuota"
+                                          ]
+                            },
+                   "challenge":  {
+                                     "className":  "limiter.SlidingWindowTest",
+                                     "tests":  [
+                                                   "admitsFirstDebit",
+                                                   "denialDoesNotConsume",
+                                                   "exactBoundaryExpires",
+                                                   "expiresDebitsSeparately",
+                                                   "keysAreTuples",
+                                                   "validatesArguments",
+                                                   "arithmeticDoesNotWrap",
+                                                   "rollbackCannotShortenWindow",
+                                                   "updateRetainsDebits",
+                                                   "protectedReserve",
+                                                   "reserveNeverOversold",
+                                                   "priorityFirstConsumesSharedCapacity",
+                                                   "concurrentUpdateHasALegalLinearization",
+                                                   "concurrentQuota"
+                                               ]
+                                 }
+               }
+}

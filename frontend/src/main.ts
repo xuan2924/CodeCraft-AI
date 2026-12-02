@@ -1,11 +1,13 @@
-import { createApp } from 'vue';
 import { VueQueryPlugin } from '@tanstack/vue-query';
 import { createPinia } from 'pinia';
-import { installTokens } from './components/ui/tokens';
-import './components/ui/ui.css';
+import { createApp } from 'vue';
 import App from './App.vue';
+import { queryClient } from './lib/queryClient';
 import { router } from './router';
 import './style.css';
 
-installTokens(document.documentElement);
-createApp(App).use(createPinia()).use(VueQueryPlugin).use(router).mount('#app');
+const app = createApp(App);
+app.use(createPinia());
+app.use(VueQueryPlugin, { queryClient });
+app.use(router);
+app.mount('#app');

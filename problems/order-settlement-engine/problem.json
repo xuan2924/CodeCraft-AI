@@ -1,0 +1,55 @@
+{
+    "id":  "order-settlement-engine",
+    "title":  "订单促销分摊与幂等结算引擎",
+    "challengeTitle":  "部分退货逆向分摊挑战",
+    "difficulty":  "HARD",
+    "language":  "java",
+    "durationSeconds":  3600,
+    "editableRoots":  [
+                          "src/main/java",
+                          "src/test/java"
+                      ],
+    "runtime":  {
+                    "cpus":  1,
+                    "memoryMiB":  768,
+                    "pids":  128,
+                    "timeoutSeconds":  60
+                },
+    "suites":  {
+                   "base":  {
+                                "className":  "settlement.OrderSettlementEngineTest",
+                                "tests":  [
+                                              "settlesSingleLineWithoutCoupon",
+                                              "allocatesPercentageAndThresholdWithLargestRemainderAndConservesCents",
+                                              "appliesPercentageBeforeThresholdAndChecksThresholdOnPostPercentSubtotal",
+                                              "zeroPriceLineNeverGetsDiscountOrNegativePayable",
+                                              "handlesLargeAmountsWithoutLongOrDoublePrecisionLoss",
+                                              "rejectsInvalidOrderInputsAndDetectsTotalOverflow",
+                                              "replaysIdenticalIdempotentRequestWithoutReexecuting",
+                                              "rejectsSameIdempotencyKeyWithDifferentParameters",
+                                              "allowsRetryAfterFailedAttemptWithoutPoisoningIdempotencyKey",
+                                              "enforcesSingleExecutionUnderConcurrentSameIdempotencyKey"
+                                          ]
+                            },
+                   "challenge":  {
+                                     "className":  "settlement.OrderSettlementEngineTest",
+                                     "tests":  [
+                                                   "refundOrderLineConservesCentsAcrossPartialRefunds",
+                                                   "refundOrderLineFullOrderAcrossMultipleSkusMatchesPayableTotal",
+                                                   "refundOrderLineHandlesLargePayableWithoutOverflow",
+                                                   "refundOrderLineRejectsInvalidArgumentsAndOverRefund",
+                                                   "refundOrderLineIsThreadSafeUnderConcurrentPartialRefunds",
+                                                   "settlesSingleLineWithoutCoupon",
+                                                   "allocatesPercentageAndThresholdWithLargestRemainderAndConservesCents",
+                                                   "appliesPercentageBeforeThresholdAndChecksThresholdOnPostPercentSubtotal",
+                                                   "zeroPriceLineNeverGetsDiscountOrNegativePayable",
+                                                   "handlesLargeAmountsWithoutLongOrDoublePrecisionLoss",
+                                                   "rejectsInvalidOrderInputsAndDetectsTotalOverflow",
+                                                   "replaysIdenticalIdempotentRequestWithoutReexecuting",
+                                                   "rejectsSameIdempotencyKeyWithDifferentParameters",
+                                                   "allowsRetryAfterFailedAttemptWithoutPoisoningIdempotencyKey",
+                                                   "enforcesSingleExecutionUnderConcurrentSameIdempotencyKey"
+                                               ]
+                                 }
+               }
+}

@@ -1,61 +1,61 @@
-# 面试生命周期、有状态面试官与评价报告
+# 演练生命周期、面试官与评价报告
 
-## 核心痛点
-
-把“AI 聊天 + 代码编辑器”做成一场严谨的面试，必须解决三个问题：
-1. **计时与状态权在谁**：浏览器倒计时不可信，暂停不能只是“前端停表”。
-2. **面试官怎么既智能又不越权**：既要结合多轮上下文和候选人代码追问，又不能提前泄露挑战需求或擅自改代码/改分。
-3. **评价报告怎么有理有据**：避免模型看一眼聊天记录就胡乱打分，而是要绑定冻结代码、权威测试与协作轨迹。
-
-## 完整生命周期状态机
+## 生命周期状态机
 
 ```text
-PREPARING ──▶ READY（澄清阶段：只读看题 + CLARIFY 提问，不计时）
-                │ 点击“开始实现”（需平台角色已发布；不再强绑定个人模型检查）
-                ▼
-              ACTIVE（实施计时中，stage = BASE → 可选进入 CHALLENGE）
-                │ ▲
-     请求暂停 ▼ │ 显式恢复（重算 deadlineAt）
-    PAUSING ──▶ PAUSED ──▶ RESUMING
-                │
-    主动结束 / 到期 ▼
-             CLOSING（关闭 Go 闸门，核对在途写入并冻结代码）
-                │
-                ▼
-          FINAL_TESTING（针对冻结版本跑最终受控验收，最多 3 次环境重试）
-                │
-                ▼
-              ENDED（只读；提交/跳过回顾 → 生成评价报告与中文 PDF）
+READY ──start──▶ ACTIVE ──end──▶ ENDED
+  │                 │
+  └──delete──▶ (删除)└──advance-challenge──▶ ACTIVE(stage=CHALLENGE)
 ```
 
-## 核心机制设计
+- `READY`：工作区已创建，可读题与澄清，不可保存、测试或使用 Copilot。
+- `ACTIVE`：可编辑、运行测试/命令、使用 Copilot、面试官与终端。
+- `ENDED`：只读；设置不可修改，可查看报告或触发报告重试。
+- 阶段：`BASE` 与 `CHALLENGE`；进入挑战后不可退回。
 
-### 1. 真实可收敛的暂停与恢复（`ExercisePauseStore`）
+状态转移以 PostgreSQL 条件更新提交，重复请求按当前状态幂等返回：
 
-- **收敛后才停表**：点击暂停进入 `PAUSING` 时倒计时**仍在继续**；Java 先关闭写准入，通过 Go `CloseGate` 等在途保存、测试、Bash、Copilot 和面试官全部静默收敛后，才按 `deadlineAt - now` 向下截断持久化剩余毫秒数并进入 `PAUSED`。
-- **绝不隐式恢复**：刷新或重新登录不会自动恢复计时；必须用户显式点击恢复，经 Go `OpenGate` 确认后再按当前时刻加上剩余毫秒数写入新 `deadlineAt`。
+- `start`：`READY → ACTIVE`，记录 `started_at`；已 `ACTIVE` 返回当前状态，`ENDED` 报冲突。
+- `end`：`ACTIVE → ENDED`，记录 `ended_at`；已 `ENDED` 返回当前状态；`READY` 不能结束。结束事务同时把报告置为 `QUEUED`。
+- `advance-challenge`：要求 `ACTIVE` 且至少有一次 `BASE` 测试为 `PASSED`；已处于 `CHALLENGE` 时幂等返回。
+- 删除：任意归属状态均可删除；数据库级联删除演练子表，控制权释放与 Go 工作区清理在提交后执行。
 
-### 2. 有状态面试官（`CLARIFY / HINT / DEFENSE`）
+## 创建与资源提交
 
-- **纯问答无写工具**：使用管理员发布的 `INTERVIEWER` 平台模型版本（演练创建时锁定），与用户 Copilot 的上下文和费用完全隔离。
-- **多轮记忆与态势注入**：每次派发自动注入本场最近最多 8 轮有效问答、当前 `stage`、工作区修订与最新受控测试摘要。
-- **三种正交模式**：
-  - `CLARIFY`：需求澄清（`READY` 与 `ACTIVE` 阶段均可用）。
-  - `HINT`：按 `(exerciseId, topic)` 统计已成功发布的提示次数，自动从 **`L1 思路方向 → L2 模块定位 → L3 关键逻辑`** 渐进提示，失败或幂等重放不升级。在 `ACTIVE` 阶段额外注入最新保留的失败测试证据（`latestFailedTest`）、优先匹配问题/主题提及及最近改动过的最多 4 个可编辑源码片段（各 2048 码点）与近期变更记录，使提示锚定真实失败现场。
-  - `DEFENSE`：仅 `ACTIVE` 阶段可用，在事务外优先读取候选人最近变更过的可编辑源码文件（不足 4 个再按字典序补齐，始终排除只读 `AGENTS.md`）与最近变更摘要作为不可信证据，发起架构与边界追问；若排队期间因平台角色配置变更等导致 Worker 领取时准入拒绝，立即收敛为 `FAILED` 终态并提示原因，避免长时间假排队。
+- 创建前校验题目存在于 `ProblemCatalog`，并在用户行锁内检查未结束演练数量上限（见 `AppProperties` / `application.yml`；不在本文复述默认值）。
+- 先在 Go 创建远程工作区并取得初始 `revision`，再写 PostgreSQL 演练记录；数据库写入失败时补偿删除远程工作区。
+- 创建时选择并持久化 `sandbox_node_id`，后续该演练只访问同一节点；个人模型可选，未指定时使用最早创建的个人配置，仍无配置则允许进入实施，在首次使用 Copilot 时再要求配置。
+- 时长只是题目元数据，由前端展示；服务端不维护暂停/恢复计时状态机。
 
-### 3. 可选挑战与最终验收
+## 面试官
 
-- 当当前已保存 `revision` 通过基础受控验收且题目含挑战包时，用户可幂等进入 `CHALLENGE`（共用剩余时长，不可退回）。进入前隐藏挑战题面与测试镜像对用户和 Copilot 完全不可见。
-- 演练结束后对冻结版本做有限预算的最终验收（至多 3 次尝试 / 10 分钟墙钟预算）；若遇平台基础设施故障导致不可用，保留冻结代码和已知证据，**不把平台故障算作代码 0 分**。
+- 三种模式：`CLARIFY` 澄清需求、`HINT` 渐进提示、`DEFENSE` 架构与边界追问。模式由请求显式选择，未知值归为澄清。
+- 使用管理员发布的 `INTERVIEWER` 平台模型；解析失败直接报不可用，不回退用户 Key。
+- 消息持久化到 `interviewer_messages`，角色为 `USER` / `ASSISTANT`，记录模式与提示级别；每次派发取最近一段有界历史，并将用户内容包裹为不可信证据。
+- 系统提示注入公开题面、当前状态/阶段、最近受控测试事实（目标、状态、通过/失败/错误计数）。挑战题面仅在演练处于 `CHALLENGE` 阶段时提供。
+- 面试官无工具、无写权限；回复通过 SSE 流式推送，完成后落库。错误以 `interviewer_error` 事件返回，不伪造回答。
+- 提示级别只影响提示措辞，不代表平台已对候选人的某项能力打分。
 
-### 4. 回顾、评价报告与授权反馈
+## 评测报告
 
-- 结束演练后可填写或跳过自我回顾，随后触发 `EvaluationReportWorker` 按 **百分制四维度（正确性 35 / 代码质量 25 / 测试验证 20 / 分析协作 20）** 生成报告，支持导出中文 PDF。
-- 报告内嵌确定性的 **Session Timeline（演练时间轴）** 与 **Context Trace（上下文工程轨迹）**，**严禁按提案拒绝率、AI 用量或提示次数机械扣分**；`FILE` 证据仅采集受支持语言的可编辑源码文件（排除 `AGENTS.md` 等说明文档）并为主源码与测试源码分配均衡配额。时间轴与对话证据采用**锚点 + 首尾均衡采样**（优先保底开局、最后一次保存变更、最后一次验证与收尾事件并在 8 KiB 预算内动态缩放，Copilot 会话同时拉取最早与最新窗口保留尾部后期修复），消除纯头部截断导致的后期纠错遗漏，同时始终保留独立权威的 `FINAL_TEST` 证据。
+报告状态：`QUEUED → RUNNING → READY | FAILED`。
+
+- **触发**：结束演练的事务提交后，将报告记录置为 `QUEUED` 并向 Redis Stream 投递报告任务；重试接口仅在报告不处于 `QUEUED`/`RUNNING` 时允许重新入队。
+- **消费**：Java 以 Redis Streams 消费者组读取；先用条件更新把 `QUEUED` 抢为 `RUNNING`，重复消息或已被其他实例认领时直接跳过。处理成功写 `READY`，异常写 `FAILED` 并保留错误摘要；记录最终 ACK。
+- **恢复**：消费者会认领空闲超时的待处理记录（auto-claim），因此实例崩溃不会永久丢失已入队报告；ACK 失败保留待认领状态。Redis 不是持久业务账本，报告事实仍以 PostgreSQL 行为准。
+- **证据边界**：报告主体由评测官模型生成，但开头固定附上平台直接读取的冻结测试事实（BASE/CHALLENGE 最新状态、计数、通过率、编译/测试耗时）；模型输出不能改写该段。无测试记录时显示 `NOT_RUN`，不推断通过。
+- **代码证据**：只读取 `editableRoots` 下的源码快照并包裹为不可信证据；读取失败时在证据中标明不可用，不编造内容。
+- **流式与通知**：`report_state`、`report_delta`、`report_ready` 通过 SSE 推送；重连后通过 `GET /api/exercises/{id}/report` 获取最终状态。
+- 报告是 Markdown 文本，不生成 PDF，也不把 AI 用量或提示次数机械计入分数。
+
+## 权限与只读语义
+
+- 所有演练读写先校验归属；写操作额外要求 `X-Control-Token` 对应当前页面控制代次。
+- 面试官与评测官都只能读平台允许的证据；没有修改代码、改变阶段或结束演练的工具。
+- 结束后的设置、保存、测试、命令与 Copilot 写操作均被拒绝；报告重试是唯一允许的结束态写操作。
 
 ## 关键源码入口
 
-- 生命周期与暂停/挑战：`ExerciseService.java`、`ExercisePauseStore.java`、`ExercisePauseCoordinator.java`、`ExerciseChallengeService.java`
-- 平台配置与面试官：`PlatformAgentService.java`、`PlatformCheckWorker.java`、`InterviewerService.java`、`InterviewerWorker.java`、`InterviewerContextCollector.java`
-- 报告、PDF 与反馈：`EvaluationReportWorker.java`、`ReportEvidenceCollector.java`、`ReportTimelineReader.java`、`ReportPdfRenderer.java`、`FeedbackService.java`
+- 演练生命周期与运行：`backend/server/src/main/java/ai/codecraft/exercise/`
+- 面试官与评测报告队列：`backend/server/src/main/java/ai/codecraft/ai/`
+- 平台提示：`backend/server/src/main/resources/prompts/platform/authority.txt`

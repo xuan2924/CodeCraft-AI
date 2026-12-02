@@ -1,59 +1,65 @@
-# 身份鉴权、状态恢复与实时事件流
+# 鉴权、并发控制、恢复与实时事件流
 
-## 核心痛点
+## 会话与请求边界
 
-AI 请求动辄数十秒、Docker 测试随时可能被停止或遇到进程重启、用户还会多开标签页编辑。系统必须解决：**并发多标签页写冲突、未知副作用断线重试不重复扣费、以及流式输出既低延迟又不写爆数据库**。
+- 登录成功后生成随机令牌，服务端只在 Redis 保存其 SHA-256 与会话信息；浏览器持有 `HttpOnly`、`SameSite=Lax` 的 `cc_session` Cookie。服务端不使用 JWT，也不在 PostgreSQL 保存会话。
+- 会话带滑动 TTL；每次认证续期。登出删除当前会话。修改密码只更新密码哈希，现有 Redis 会话在 TTL 内仍有效；当前实现不维护会话代次，部署方需要据此评估撤权时效。
+- 管理员初始账号仅在数据库无用户且配置了合法初始密码时创建。
+- 登录、Copilot、面试官、报告重试与代理等入口使用 Redis 令牌桶限流；限流后端不可用时失败关闭，不降级放行。
 
-## 关键设计机制
+## 同源与 CSRF
 
-### 1. 身份、CSRF 与单页面操作权（Page Control）
+- 所有非 `GET/HEAD/OPTIONS` 的 `/api/**` 请求经过 Origin/Sec-Fetch-Site 校验；只接受配置的 `publicOrigin`（含 localhost/127.0.0.1 别名）或同源请求。
+- `/internal/**` 是服务间通道，不经过浏览器 Cookie 鉴权，由代理令牌、桥接签名与 RPC Key 保护。
+- WebSocket 握手在升级前校验 Origin 与 Cookie；未通过直接返回 403/401，不建立连接。
+- 请求 ID 经清洗后写入 MDC 与响应头；不信任任意长度的客户端输入。
 
-- **服务端会话**：基于 PostgreSQL 存储会话 + `HttpOnly Cookie`（不采用 JWT），登录与改密接入图形验证码和 `SlidingWindowRateLimiter`（每分钟 5 次按账号/IP 双维限流，默认 PG 滑动窗口、可选 Redis Lua）。
-- **密码重置即刻撤销**：修改/重置密码撤销所有旧会话，已建立的 SSE 连接每批发送及空闲每 5 秒复核一次身份，撤销后立即关闭。
-- **页面独占写凭证**：浏览器在页面内存持有 `X-Operation-Credential` 和 `X-Codecraft-Owner`。多标签页同时打开时，只有持有当前凭证的页面能保存或审批；新标签页通过显式“接管”作废旧凭证，但不打断后台任务。空间耗尽导致无法普通接管时，归属用户仍可通过不依赖页面凭证的安全通道停止测试或结束演练（[ADR-0007](../adr/0007-owner-recovery-stop-and-end.md)）。
+## 多标签页控制权
 
-### 2. 跨进程幂等、栅栏（`gateEpoch`）与未知副作用对账
+- 每场演练在 Redis 保存控制令牌、`generation`、用户与过期时间；获取、接管与校验都是 Lua 原子操作。
+- `acquire`：当前无令牌、令牌已过期或请求携带的令牌就是当前令牌时返回 `ACQUIRED` 并保持/生成令牌；其他情况返回 `HELD` 与当前代次，不泄露令牌。
+- `takeover`：客户端可带期望代次；代次不匹配返回 `CONTROL_HELD`，防止两个标签页反复抢占。成功后 `generation` 递增并广播 `control_changed`。
+- 写操作与审批必须携带 `X-Control-Token`；校验成功返回当前 `generation`，Java 把它作为 `fenceEpoch` 传给 Go。旧代次的迟到写被 Go 的栅栏拒绝，Java 映射为 `STALE_CONTROL`。
+- 控制令牌只保存在页面内存，不写入 `localStorage`/`sessionStorage`；新标签页必须显式接管。终端在控制权变更或演练结束时被服务端主动断开。
 
-- **全链路幂等键**：前端 `useCommand.ts` 为写操作固定原始 `Idempotency-Key`；当网络超时或状态未知时只允许用**原键**查询/重放核对，绝不换新键重发导致重复扣费或重复改代码。
-- **拒绝迟到请求的栅栏**：暂停或结束时，Java 递增并持久化 `gateEpoch` 通知 Go `CloseGate`。任何携带旧 `gateEpoch` 迟到的写 RPC 都会被 Go 直接拒绝；`hostEpoch` 则用于拦截 Go 重启前旧宿主实例的迟到回调。
-- **先落库再调用，未知不对账不重放**：AI 调用或容器启动前先提交本地事务记为运行态；如果进程重启后遇到未确认结果的任务，先向 Go 查询已提交回执或容器状态对账，**绝不自动重发收费的 LLM 请求**。
+## 幂等与未知结果
 
-### 3. 实时事件流（SSE）与流式写放大治理
+- **状态转移幂等**：`start` 对已 `ACTIVE`、`end` 对已 `ENDED` 返回当前状态；`advance-challenge` 对已进入挑战返回当前状态。
+- **版本冲突**：文件保存、批量写入、恢复、Copilot 写入都要求 `expectedRevision` 匹配；测试请求可带期望版本，Go 在版本不一致时返回 `REVISION_CONFLICT`。
+- **执行记录**：每次测试/命令请求创建独立运行记录；停止按 `executionId` 取消，重复停止不会产生第二个副作用。当前实现没有通用 `Idempotency-Key` 重放协议，网络未知时应先查询运行记录再决定是否重试。
+- **报告**：同一演练只有一个报告行；入队、抢单与重试都有状态条件，重复消息不会并发生成第二份报告。
 
-早期每次收到 LLM 流式分片都全量覆写数据库并依赖 SSE 每秒空轮询，造成严重写放大与延迟。现状拆分为**两条通道**：
+## 实时事件（SSE）
 
-| 通道 | 载体与序号 | 持久化策略 | 作用与重连行为 |
-|---|---|---|---|
-| **瞬态流式预览** | `copilot_preview`（无 SSE `id:`，`previewEpoch` + `previewSequence`） | 有界本地枢纽 + 可选 Redis Pub/Sub（每节点最多 128 任务 × 32 KiB，满槽自动淘汰最久未更新项） | 推送滚动尾段（正文 4096 / 思考 1024 UTF-16 码元，超长持续向前滚动不再静止卡住）及工具参数生成进度（`toolName` + `toolArgumentBytes`，不传未校验参数原文）；数据库预览检查点降频为 **≥ 2 秒** 一次 |
-| **权威持久事件** | `copilot_snapshot`（状态机最新快照）与测试任务流（带持久 `cursor`） | PostgreSQL 落库 + 事务 `afterCommit` 唤醒推送 | Copilot 重连后直接拉取当前最新任务快照并配合消息查询收敛；测试日志流为追加流，重连先 REST 对齐再带 `?after=` 游标续传 |
+- 每个演练一个 SSE 端点，事件通过 Redis Pub/Sub 跨实例分发；本地 `SseHub` 只保存当前实例的连接。
+- 连接数按演练和全局设上限；所有发送在单写线程/有界队列上执行，慢客户端在队列饱和时被关闭，避免拖住 Redis 监听线程。
+- 事件类型覆盖演练状态、控制权变更、工作区版本、测试/命令流、Copilot 任务/消息/审批/跟进/压缩、BTW、面试官、报告状态。瞬态增量用于展示，权威结果仍以数据库记录为准。
+- 前端只维护一个 `EventSource`；断线按指数退避重连，重连成功（`connected`）后重新拉取演练快照、会话详情与报告，丢弃可能重复或缺口的流式尾部。**没有空闲轮询定时器。**
+- Pub/Sub 消息丢失或监听队列饱和时不回放分片；浏览器通过快照对账恢复。任务所有权与终态不依赖 Pub/Sub。
 
-- **事件驱动低延迟调度**：Copilot、面试官与 AUTO 审批接入 `TaskWakeupPublisher`，事务提交后发送轻量唤醒信号立即拉起 Worker；评测报告（`EVALUATION`）属于数十秒级慢任务，首次派发统一经过 `OutboxRelay`（500ms 轮询，保证本地模式与 RabbitMQ 模式的租约和死信语义完全一致），其唤醒信号专门用于触发 `expireRunning` 超时回收扫描。
-- **跨 Java 节点提示**：`REALTIME_BACKEND=redis` 启用 `TaskRealtimeBus`，在固定版本频道发布完整预览、clear、持久事件通知与任务 lane 唤醒；接收端只更新本地有界预览或调度已有读取器，仍逐批鉴权。发送单线程、队列 128，节点 ID 去除自身回声，不再次转发收到的消息。断网、满队列或坏消息记录丢弃提示，由持久扫描恢复；不在提交线程做 Redis IO。默认 `local` 不连接 Redis。
-- **重连不是 Redis 重放**：不引入第二套 `Last-Event-ID` 或 Redis 历史日志。Pub/Sub 断线期间的瞬态分片可丢失，后续完整预览/PG 检查点修复；关键快照与终态仍由 PG cursor 重放。Redis 重启不改变任务所有权，也不触发未知收费请求重试。
+## Copilot 任务恢复
 
-### 4. 只读热路径与分布式准入
+- 任务运行期间在 Redis 维护租约并由心跳续租；正常结束释放租约。
+- 后台扫描活跃任务：启动时间超过宽限且租约不存在的 `MAIN` 任务被标记为 `INTERRUPTED`，未闭合工具调用补 `INTERRUPTED` 结果；失去父任务租约的 `SUBAGENT` 同样收敛。
+- 恢复只做数据库对账与消息闭合，不重新调用模型、不重放工具。进程停机时主动取消在途任务与审批等待，再等待虚拟线程退出。
 
-- `WorkspaceImmutableCache` 在授权后的 `ExerciseService.read/grep` 路径缓存 Go 校验过的 **commit 树**响应；Key 包含 `(exerciseId, workspaceInstanceId, revision, 完整 protobuf 请求)`，revision 0 也是明确版本。命中后仍重新鉴权/核对版本；未提交 PTY 工作树、无版本 query、权限结论均不缓存。路径列表已有 PG 投影，无需新增 gRPC 缓存。
-- 缓存为每 JVM 512 项、约 16 MiB 序列化数据预算、60s TTL 的 LRU；保存不可变 protobuf 对象，无反序列化通道。错版响应拒绝且不写缓存；失效只回源携带相同 expectedRevision 的 RPC，Go 若已换版则显式冲突，绝不退回最新版本。
-- `RATE_LIMIT_BACKEND=redis` 复用原多桶 Lua 滑动窗口，并为 CLI Proxy 增加每用户 **5 次/秒**突发桶（保留 30 次/分钟、每演练 300 次/小时）。异常/空返回均失败关闭，不回退 PG 放行；默认仍为 PG 确定性窗口。
-- 终端 WS 另以 `ConcurrentLeaseLimiter` 限制全局 64 个传输槽位、同 task 一个 owner。Lua 使用 Redis TIME，15s TTL，5s 续租，owner token 比较后才能续租/释放，过期不复活；续租失败关闭连接，释放失败靠 TTL 回收。未启用 Redis 时使用可控 Clock 的有界本地实现。此租约只保护传输资源，**不替代 PG 执行准入、Go 单次 PTY attach 或 gateEpoch 写授权**。
-- Compose Redis 为可选 `redis` profile；同时配置两个 backend 与独立 `REDIS_PASSWORD` 后启动 `docker compose --profile redis up`。无宿主端口，健康检查 PING，64 MiB/noeviction 避免配额键被驱逐后静默放行。Redis 数据不是持久账本；部署在可信服务网络，密码只传 Java/Redis，不能传到浏览器或执行容器。
-- 可选真实 Redis 契约测试：独立临时 Redis 下设置 `RATE_LIMIT_REDIS_IT_RUN=disposable`、`RATE_LIMIT_REDIS_PORT`，运行 Maven `-Dtest=RedisConcurrentLeaseIT,RedisSlidingWindowRateLimiterIT,RedisTaskRealtimeIT test`；普通 `test/verify --quick` 不执行这些 IT。
+## 控制总线
 
-### 5. Transactional Outbox 与分级异步执行
+- `STOP`、`STEER`、`APPROVE`、`REJECT`、`CONTROL_TAKEN`、`EXERCISE_ENDED` 通过 Redis Pub/Sub 发送；监听端再分发到本实例的 Copilot/终端处理器。
+- 控制消息是提示而非持久事实：监听队列满或实例离线时消息可能丢失。Copilot 任务以租约超时与数据库状态收敛；测试/命令另有 Go 侧按 `executionId` 的直接取消；用户可重试停止。
+- 停止演练本身是 PostgreSQL 条件更新；`EXERCISE_ENDED` 仅用于尽快断开终端与唤醒任务，数据库状态仍是权威。
 
-- **原子入队**：V63 为测试、命令（含终端）新增记录及报告进入 `QUEUED` 的状态转换建立触发器，同一个业务事务写 `outbox_events`。报告以 generation/attempt 去重，升级时补齐尚未派发的任务。触发器覆盖全部现有生产者，不在事务内调用 RabbitMQ、gRPC 或模型。
-- **至少一次，不宣称消息恰好一次**：`OutboxStore` 短事务以 `FOR UPDATE SKIP LOCKED` 每 lane 领取至多 4 条并保存 30s owner 租约；Relay 事务外发持久消息，收到 mandatory 路由成功及 publisher confirm 后才确认。旧 owner 不能确认新租约。发布结果未知保留/退避重试；`SENT` 10 分钟未被消费确认则重新投递。
-- **持久消费幂等**：消息仅携带 event UUID，业务身份和版本重新从 PG 读取。消费者获取 5 分钟 token 租约；完成/失败按 token 提交，重复完成或有效租约内重复消息不执行业务。DB 故障不 ACK，Broker 消费端限速重排；业务失败按 2/4/8/16s 重试，第 5 次进入持久死信记录，再由 Relay 确认发布 DLQ。Redis 不参与可靠任务所有权。
-- **分级与背压**：`ASYNC_BACKEND=rabbit` 使用 durable direct exchange `codecraft.tasks.v1`，`interactive`（测试/命令，2 consumers）和 `slow`（报告，1 consumer）独立队列；prefetch=1、手动 ACK。各工作队列上限 5000，独立 `.dead` 队列上限 10000，均 reject-publish。队列满、连接失败或无法路由时不记成功，PG 仍保留消息。默认 `local` 使用两个独立有界 lane 线程，仍走相同 Outbox/inbox 协议，不连接 Broker。
-- **未知副作用不重放**：消费端调用原 Coordinator/Worker 的持久 claim，已 dispatched 的执行只能 query/fence/reconcile；RUNNING 模型调用超时转 UNKNOWN，不自动重新收费。普通扫描仅恢复已派发执行、停止请求和 RUNNING 报告超时，不再绕过队列启动初次任务或重试 DLQ；报告明确无效响应的既有有限再生成会产生新的 attempt 事件；generation/attempt 在持有 owner 锁后再次核验，恢复扫描使用专门的超时收敛方法，不能凭过期查询结果启动 QUEUED 报告。
-- **治理与保留**：DONE 元数据保留 7 天并每次至多清理 100 条；未交付/DLQ 不自动过期丢弃。元数据计入演练预算，删除时退休事件，随后清理消费/死信记录。DLQ 是需运维介入的隔离态，不自动恢复执行、清零 dispatched、换 task ID 或重新调用模型；处理前先核对业务状态和原节点回执。未派发执行可通过原停止/结束通道安全取消；尚未付费派发的对应 generation/attempt 报告在 DLQ 时投影为 FAILED，允许用户显式重试，但 RUNNING/UNKNOWN 不被改写。本切片不新增管理员重放 HTTP 接口。
-- **部署/验证**：Rabbit 为可选 `rabbit` Compose profile，持久数据卷、健康检查、无宿主端口；配置 `ASYNC_BACKEND=rabbit` 和独立 Broker 账号密码后启用。真实契约测试由 `M3_IT_RUN=disposable`、`M3_IT_JDBC_URL`、`M3_IT_RABBIT_PORT` 保护，不加入 quick。
+## 终端 WebSocket
+
+- 路径固定为 `/api/exercises/{id}/terminal`；握手只用 Cookie 认证，控制令牌放在连接后的第一帧 `{"type":"auth","controlToken":...}`，**不进入 URL 或查询参数**。
+- 认证帧校验演练归属、`ACTIVE` 状态与控制令牌代次，然后签发代理令牌并连到 Go `AttachTerminal`。首帧不是认证帧或令牌无效时立即关闭。
+- 客户端帧：`input`、`resize`、`sync`；服务端帧：`opened`、`output`、`error`、`exit`、`kicked`。输入与待发帧都有上限，队列溢出关闭连接。
+- 服务端在 `sync` 或终端退出后调用 Go 同步工作树，并把新 `revision` 刷新到 Java 投影与 SSE；控制权被接管（关闭码 4001）或演练结束（4002）时主动踢下线。
+- Go 重启不续接旧 PTY；旧会话按登记关闭，未同步的终端草稿不自动提交。
 
 ## 关键源码入口
 
-- 身份与限流：`IdentityService.java`、`CaptchaService.java`、`IdentityRevocationBarrier.java`、`PostgresSlidingWindowRateLimiter.java`
-- 可靠任务：`V63__outbox_events.sql`、`OutboxStore.java`、`OutboxRelay.java`、`RabbitTaskConfiguration.java`、`WorkspaceOutboxHandler.java`
-- 栅栏与删除清理：`WorkspaceFenceTransactionService.java`、`DeletionCoordinator.java`
-- 唤醒与流式推送：`TaskWakeupPublisher.java`、`TaskRealtimeBus.java`、`TransientTaskStreamHub.java`、`TaskEventTransport.java`
-- 前端请求与 SSE：`frontend/src/api/request.ts`、`frontend/src/api/useCommand.ts`、`frontend/src/workspace/useTaskStream.ts`
+- 会话、限流、控制权、总线与 SSE：`backend/server/src/main/java/ai/codecraft/redis/`
+- 浏览器请求与重连：`frontend/src/lib/`
+- 终端：`backend/server/src/main/java/ai/codecraft/exercise/`、`frontend/src/components/`
+- 任务恢复：`backend/server/src/main/java/ai/codecraft/copilot/`

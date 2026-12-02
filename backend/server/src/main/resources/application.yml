@@ -1,19 +1,36 @@
 server:
-  address: 127.0.0.1
+  address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${JAVA_PORT:8080}
+  shutdown: graceful
+  tomcat:
+    max-http-form-post-size: 33MB
+    max-swallow-size: 33MB
   error:
     include-message: never
     include-stacktrace: never
     include-binding-errors: never
-  tomcat:
-    threads:
-      max: 16
-      min-spare: 2
-    max-connections: 64
-    accept-count: 16
+
 spring:
   application:
     name: codecraft-server
+  servlet:
+    multipart:
+      max-file-size: 33MB
+      max-request-size: 33MB
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 15s
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://127.0.0.1:${POSTGRES_PORT:5432}/${POSTGRES_DB:codecraft}?connectTimeout=3&socketTimeout=10}
+    username: ${POSTGRES_USER:codecraft}
+    password: ${POSTGRES_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
+      validation-timeout: 1500
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
@@ -21,66 +38,33 @@ spring:
       password: ${REDIS_PASSWORD:}
       timeout: 2s
       connect-timeout: 2s
-  rabbitmq:
-    host: ${RABBITMQ_HOST:127.0.0.1}
-    port: ${RABBITMQ_PORT:5672}
-    username: ${RABBITMQ_USER:guest}
-    password: ${RABBITMQ_PASSWORD:guest}
-    connection-timeout: 2s
-    publisher-confirm-type: correlated
-    publisher-returns: true
-    dynamic: false
-  datasource:
-    url: jdbc:postgresql://127.0.0.1:${POSTGRES_PORT:5432}/${POSTGRES_DB:codecraft}?connectTimeout=2&socketTimeout=3
-    username: ${POSTGRES_USER}
-    password: ${POSTGRES_PASSWORD}
-    hikari:
-      maximum-pool-size: 4
-      minimum-idle: 0
-      connection-timeout: 2000
-      validation-timeout: 1000
   flyway:
-    clean-disabled: true
+    enabled: true
     baseline-on-migrate: false
     validate-on-migrate: true
+
 codecraft:
-  async:
-    backend: ${ASYNC_BACKEND:local}
-  realtime:
-    backend: ${REALTIME_BACKEND:local}
-  rate-limit:
-    backend: ${RATE_LIMIT_BACKEND:postgresql}
-mybatis:
-  configuration:
-    default-statement-timeout: 2
-    local-cache-scope: STATEMENT
-workspace:
-  admission:
-    max-unfinished: ${EXERCISE_MAX_UNFINISHED:1}
-  sandbox:
-    nodes: ${SANDBOX_NODES:}
-  sandbox-host: ${SANDBOX_HOST:127.0.0.1}
-  sandbox-port: ${SANDBOX_PORT:9090}
-  publication-file: ${PROBLEM_PUBLICATION_FILE:}
-  rpc-key: ${SANDBOX_RPC_KEY:}
-tracer:
-  sandbox-host: ${SANDBOX_HOST:127.0.0.1}
-  sandbox-port: ${SANDBOX_PORT:9090}
-identity:
   public-origin: ${PUBLIC_ORIGIN:http://localhost:5173}
-  fingerprint-key: ${IDENTITY_FINGERPRINT_KEY:}
-  bootstrap-username: ${BOOTSTRAP_ADMIN_USERNAME:}
-  bootstrap-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
-copilot:
-  web:
-    api-key: ${COPILOT_WEB_API_KEY:}
-    base-url: ${COPILOT_WEB_BASE_URL:https://api.tavily.com/}
-    timeout: ${COPILOT_WEB_TIMEOUT:20s}
-model:
+  problems-dir: ${PROBLEMS_DIR:problems}
+  encryption-key: ${APP_ENCRYPTION_KEY:}
+  allow-local-model-urls: ${ALLOW_LOCAL_MODEL_URLS:false}
+  bootstrap-admin-username: ${BOOTSTRAP_ADMIN_USERNAME:admin}
+  bootstrap-admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+  sandbox:
+    nodes: ${SANDBOX_NODES:default@127.0.0.1:9090}
+    rpc-key: ${SANDBOX_RPC_KEY:}
   proxy:
     token-ttl: ${HOST_LLM_PROXY_TOKEN_TTL:60m}
-  credential-rotation:
-    enabled: ${MODEL_CREDENTIAL_ROTATION_ENABLED:false}
-  security:
-    active-key-id: ${MODEL_CREDENTIAL_ACTIVE_KEY_ID:}
-    keys: ${MODEL_CREDENTIAL_KEYS:}
+    hmac-secret: ${PROXY_HMAC_SECRET:}
+  llm:
+    connect-timeout: 15s
+    read-timeout: 120s
+    max-concurrent: 16
+  copilot:
+    max-steps: 20
+    subagent-max-steps: 8
+    web-api-key: ${COPILOT_WEB_API_KEY:}
+    web-base-url: ${COPILOT_WEB_BASE_URL:https://api.tavily.com/}
+    web-timeout: ${COPILOT_WEB_TIMEOUT:20s}
+  exercise:
+    max-unfinished: ${EXERCISE_MAX_UNFINISHED:1}

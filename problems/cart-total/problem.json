@@ -1,0 +1,50 @@
+{
+    "id":  "cart-total",
+    "title":  "购物车金额计算",
+    "challengeTitle":  "购物车折扣挑战",
+    "difficulty":  "EASY",
+    "language":  "java",
+    "durationSeconds":  2700,
+    "editableRoots":  [
+                          "src/main/java",
+                          "src/test/java"
+                      ],
+    "runtime":  {
+                    "cpus":  1,
+                    "memoryMiB":  768,
+                    "pids":  128,
+                    "timeoutSeconds":  30
+                },
+    "suites":  {
+                   "base":  {
+                                "className":  "interview.CartTotalTest",
+                                "tests":  [
+                                              "emptyCartIsFree",
+                                              "sumsPriceTimesQuantityInCents",
+                                              "allowsZeroPriceAndZeroQuantity",
+                                              "rejectsNegativePrice",
+                                              "rejectsNegativeQuantity",
+                                              "rejectsNullCartAndItem",
+                                              "detectsMultiplicationOverflow",
+                                              "detectsAdditionOverflow"
+                                          ]
+                            },
+                   "challenge":  {
+                                     "className":  "interview.CartTotalTest",
+                                     "tests":  [
+                                                   "emptyCartIsFree",
+                                                   "sumsPriceTimesQuantityInCents",
+                                                   "allowsZeroPriceAndZeroQuantity",
+                                                   "rejectsNegativePrice",
+                                                   "rejectsNegativeQuantity",
+                                                   "rejectsNullCartAndItem",
+                                                   "detectsMultiplicationOverflow",
+                                                   "detectsAdditionOverflow",
+                                                   "appliesDiscountInBasisPoints",
+                                                   "discountRoundsDownInCents",
+                                                   "discountHandlesLongMaximumWithoutIntermediateOverflow",
+                                                   "rejectsDiscountOutsideBasisPointRange"
+                                               ]
+                                 }
+               }
+}

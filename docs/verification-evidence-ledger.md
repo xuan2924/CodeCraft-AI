@@ -1,64 +1,65 @@
-# 验证证据台账与诚实边界
+# v3 验收证据台账
 
-本台账严格按 **运行环境真实度** 分三层记录本仓库的可复现证据，避免把替身/脚本测试混说为公网大模型或真容器实测。
+本台账记录 v3 收口时可复现的验证命令、结果与证据来源，并明确区分“本次复跑”“历史实测记录”与“未测”。不保存 v2 的台账、实验数据或附录；v2 资料可由 tag `archive/interview-materials-v2` 恢复。
 
----
+## 基线与环境
 
-## 层级说明
+- **代码基线**：`75cd618`（`feat/refactor-v3-fixes` 的 tip；在 `3c33fe3` 的票 12–35 与双轴复审修复之上，追加冷缓存 Docker 输出解析修复）。
+- **运行环境**：Windows 11；JDK 21.0.11（Temurin）；Go 1.26.5（windows/amd64）；Node 24.9.0；npm 11.6.0；Docker 29.4.0（Linux containers）；Vitest 4.1.12。
+- **数据库**：Java 集成测试默认用临时 Docker 容器 `postgres:17`；`CODECRAFT_TEST_JDBC_URL` 可指向外部 PostgreSQL。
 
-| 证据层级 | 真实组件 | 替身 / 不覆盖范围 | 核心命令 |
-| --- | --- | --- | --- |
-| **Tier 1：真 Docker 端到端** | Linux Docker 引擎、PostgreSQL、Go 沙箱、Java 主服务、Playwright 浏览器、Seccomp/Cgroups | 无外部公网模型（浏览烟雾用本地可控 fixture） | `test-execution.mjs`、`validate-problem.mjs`、`test-tracer.mjs` |
-| **Tier 2：隔离真 PG + 脚本化模型驱动** | 真实 PostgreSQL、MyBatis/Flyway 71 步迁移、Copilot 状态机与手工组装的持久化服务夹具 | `ModelCallDriver` 与沙箱/文件读写为确定性脚本替身，不含公网 LLM 延迟与全套 HTTP 过滤链 | 配置 `COPILOT_IT_JDBC_URL` 运行 `CopilotReplayEvalTest`、`PublicationConcurrencyTest`、`CopilotPersistenceIT` 等 PG IT |
-| **Tier 3：快速门禁 / 前端单测 / 静态契约** | Java 架构与业务单测、Go 宿主单测与 Linux `go vet`、Vitest/JSDOM 组件、Playwright Chromium IndexedDB 集成、Node 静态契约 | 默认 `verify.mjs --quick` 不连接外部 PG/Docker（Windows 下跳过 `*_linux_test.go`，另已用容器验证 `internal/workspace` Linux 单测 70 PASS / 1 SKIP）；`PYTHON_PYTEST` 无运行容器 | `node scripts/verify.mjs --quick`、`npm --prefix frontend run test:*` |
+## 本次复跑（2026-12-02）
 
----
+| 项目 | 命令 | 结果 | 证据路径/说明 |
+|---|---|---|---|
+| Java 单测与 Checkstyle | `cd backend/server && ./mvnw test` | **PASS**；145 tests，0 failures，0 errors，0 skipped；BUILD SUCCESS | `backend/server/target/surefire-reports/`；含 `SchemaCascadeIntegrationTest` 11 项，连接真实 PostgreSQL 17.12；V3 追加迁移承接约束，失败代理用量以 protocol `UNKNOWN` 落库并有真实 PG17 断言 |
+| Go 单测 | `cd backend/sandbox && go test -count=1 ./...` | **PASS**；`cmd/sandbox`、`internal/runner`、`internal/server`、`internal/workspace` 全部通过 | 控制台输出；`internal/runner` 中真实 Docker 用例默认跳过 |
+| Go 静态检查 | `cd backend/sandbox && go vet ./...` | **PASS**（exit 0，无输出） | 控制台输出 |
+| 真实 Docker 隔离 | `cd backend/sandbox && CODECRAFT_REAL_DOCKER_TEST=1 go test -count=1 -run TestRealDockerDevContainerGitIsolationAndInternalNetwork -v ./internal/runner` | **PASS**（复审修复后复跑，2.52s）：`/workspace/.git` 不存在；PG/Redis/Java/公网探测全部 `BLOCKED` | 控制台输出；使用本机 `codecraft-runner:latest` |
+| 前端类型检查 | `cd frontend && npm run typecheck` | **PASS** | `vue-tsc --noEmit` |
+| 前端 Lint | `cd frontend && npm run lint` | **PASS** | `eslint .` |
+| 前端单测 | `cd frontend && npm run test:unit` | **PASS**；16 个测试文件、72 个用例 | Vitest 控制台输出 |
+| Runner 镜像构建 | `node scripts/build-runner.mjs` | **PASS**（exit 0；Docker 29.4.0，命中本机构建缓存） | 控制台输出；镜像 `codecraft-runner:latest` |
+| 文档一致性 | `node scripts/verify.mjs --docs` | **PASS**；`0 error(s), 28 docs scanned` | 见下方“文档检查输出” |
 
-## 一、Tier 1：真实 Docker 与浏览器端到端实证
+### 文档检查输出
 
-1. **Go 沙箱安全与执行全套（`node scripts/test-execution.mjs`）**
-   - 覆盖范围：容器隔离、`NetworkMode: "none"`、只读根文件系统、`CapDrop: ALL`、`no-new-privileges`、Seccomp、磁盘/tmpfs/PIDs/内存配额、日志截断（1 MiB 上限）、超时强杀（`exitCode=137`）、Egress 防 SSRF 白名单代理、按工作区/执行 ID 精确回收与孤儿容器清理。
-   - 本轮容器实测结果：58 个顶层 Go 用例全部 `PASS`，另 1 个进程崩溃夹具 `TestExecutionCrashWorker` 按设计 `SKIP`（退出码 `0`）；另已在 Scratch 容器内实跑 `internal/workspace` Linux 单测（含 16 MiB manifest 独立上限与 `NodeStatus.loaded_package_sha256` 上报），70 个顶层用例全部 `PASS`（1 个子进程故障夹具 `TestMutationCrashWorker` 按设计 `SKIP`）。
-2. **多文件工程题包双阶段真容器自检（`node scripts/validate-problem.mjs`）**
-   - 目标题包：`problems/sliding-window-rate-limiter/1.0.0`（多文件 `QuotaKey`/`Rule`/`SlidingWindow` + 分层 `AGENTS.md`）。
-   - 阶段三归档实测结果（退出码 `0`，耗时 `65s`，本轮收口仅复跑 `--quick` 37 项 Node 题包静态契约未重跑该项真容器构建）：
-     - 基础阶段（`base`）：参考解答 `9/9` 全过；初始模板预期失败 `7/9`；isolation / log-overflow / deadline 全过。
-     - 挑战阶段（`challenge`）：参考解答 `14/14` 全过；初始模板预期失败 `12/14`；含热更新规则与 64 轮交错并发线性化测试。
-3. **Playwright 浏览器端到端烟雾与认证边界测试**
-   - `node scripts/test-tracer.mjs --smoke --identity --workspace`（退出码 `0`，**`3 passed`（18.6s）**）：动态子网隔离的 Postgres + Go Sandbox + Java Docker 容器 + Vite 生产预览 + Chromium（含 V69~V71 迁移与 `NodeStatus.loaded_package_sha256` 路由绑定），覆盖 `identity.spec.ts`（`3.8s`）与 `workspace.spec.ts` 草稿恢复（`6.9s`）/ 闭环评测（`16.8s`）。
-   - `node scripts/test-tracer.mjs --identity --boundary-only`（退出码 `0`）：[`IdentityIT`](../backend/server/src/test/java/ai/codecraft/modules/identity/IdentityIT.java) **`22/22` PASS**（`0` 失败 / `0` 错误 / `0` 跳过，70.55s），覆盖会话鉴权、密码轮换与平台 Agent 绑定隔离。
-4. **跨 JVM / Go 崩溃恢复与对账测试（阶段四归档基线；真实 Docker + PostgreSQL + Go 沙箱）**
-   - `node scripts/test-tracer.mjs --workspace --boundary-only --copilot-recovery`（退出码 `0`，耗时 `250s`）：[`CopilotCrashRecoveryIT`](../backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotCrashRecoveryIT.java) **`1/1` PASS**（115.2s，0 失败 / 0 错误 / 0 跳过），验证了审批挂起、原子写前后（`write-before` / `write-after`）崩溃、Steer 纠偏、流式部分持久化后崩溃（不重发未知模型调用）、抢占撤权以及 Java+Go 双重启停止并对账原 `executionInstanceId`（`STOPPED`）。
-   - `node scripts/test-tracer.mjs --workspace --boundary-only --workspace-recovery-only`（退出码 `0`，耗时 `161s`）：[`WorkspaceCrashRecoveryIT`](../backend/server/src/test/java/ai/codecraft/modules/workspace/WorkspaceCrashRecoveryIT.java) **`1/1` PASS**（54.13s，0 失败 / 0 错误 / 0 跳过），验证了 `ApplyBatch` 与 `StartTest` 在 Java 进程硬崩溃重启后不重放副作用。
-   - **修复机制边界声明**：恢复夹具通过 [`RecoveryChildRuntime.java`](../backend/server/src/test/java/ai/codecraft/testfixture/RecoveryChildRuntime.java) 在容器本地文件系统暂存 classpath 并在首次启动时轮询真实 PG `sandbox_node` 探活租约；唯一生产改动为 [`TestTaskStore.java#L128-L131`](../backend/server/src/main/java/ai/codecraft/modules/workspace/service/TestTaskStore.java#L128-L131) 在同一准入锁内将 `409 TEST_SLOT_BUSY` 判定前置到 `routing.admitExecution` 之前，未放宽任何超时、锁或 fail-closed 约束。
+```text
+[check-docs] 0 error(s), 28 docs scanned
+```
 
----
+## CI 复跑（2026-12-03）
 
-## 二、Tier 2：确定性回放评测与并发持久实证（PostgreSQL + Scripted Driver）
+| 项目 | 命令/来源 | 结果 | 证据路径/说明 |
+|---|---|---|---|
+| GitHub Actions heavy | `gh workflow run tracer.yml --ref feat/refactor-v3-fixes -f scope=heavy` | **PASS**（`75cd618`，2m41s）：`--docs`、Java 全量（冷缓存拉取 `postgres:17` 的真实 PG17 集成测试）、Go 测试与 `vet`、前端 typecheck/lint/单测、生产构建、LOC 审计全部通过；入口 chunk 136.6 KB，生产 LOC 21,642 | <https://github.com/xuan2924/CodeCraft-AI/actions/runs/46925602510> |
+| Java 全量（修复后） | `cd backend/server && ./mvnw -q test` | **PASS**；148 tests，0 failures，0 errors，0 skipped（含新增 `SchemaCascadeContainerIdTest` 3 项） | `backend/server/target/surefire-reports/` |
 
-### 1. Copilot Loop 量化回放基准（[CopilotReplayEvalTest.java](../backend/server/src/test/java/ai/codecraft/modules/copilot/service/CopilotReplayEvalTest.java)）
+本次修复：`SchemaCascadeIntegrationTest` 不再合并 stdout/stderr，只从 `docker run` 输出解析 64 位容器 ID；新增 `SchemaCascadeContainerIdTest` 覆盖拉取进度与 ID 混排的确定性样例。
 
-> 数据源标记：`DETERMINISTIC_SCRIPTED_BASELINE`（见 [copilot-eval-report.json](../backend/server/target/copilot-eval-report.json) 与 [copilot-eval-report.md](../backend/server/target/copilot-eval-report.md)）。测量使用真实 Runner、ToolExecutor 与隔离 PostgreSQL 容器，包含数据库事务与调度耗时，**不含**外部 LLM 服务商网络耗时。
+## 历史实测记录（非本次复跑，结果见原票 Comments）
 
-| 对比维度 | 对照 A（基准） | 对照 B（优化后） | 实测收益 | 口径边界 |
-| --- | --- | --- | --- | --- |
-| **并发只读窗口**（4 次读） | `A_serial`：5 轮 / 4 窗口 / 峰值并发 1<br>`wallMs = 2675 ms` / `21599 B` | `A_parallel`：2 轮 / 1 窗口 / 峰值并发 4<br>`wallMs = 968 ms` / `21431 B` | 耗时下降 **63.8%**，模型轮次 5 → 2 | 含本地 PG 与虚拟线程调度，无模型网络延迟 |
-| **Explore 子任务委派**（3 路探索） | `B_main`：4 轮 / 3 窗口 / `1743 ms`<br>`parentRequestBytes = 16687 B` | `B_explore`：3 个只读子任务<br>`parentRequestBytes = 4005 B` | 父消息体积节省 **`12682 B`**（76.0%） | 仅对比最终父上下文请求字节数，不计子任务独立开销 |
-| **Micro-Compaction 微压缩** | `beforeBytes = 4716` | `afterBytes = 3915` | 单轮投影节省 **`801 B`** | `CopilotContextPlannerTest#compareMicro` 规划器投影对比 |
-| **恢复与 Steer 观测** | — | — | `askRounds = 3`、`revisedWritesApplied = 1`、`recoveredRevisionConflicts = 0`、`steerInterruptions = 1` | 当次脚本未构造滞后重读后的二次重试，故恢复冲突计数按 V68 规则准确为 0 |
+| 项目 | 命令/来源 | 记录结果 |
+|---|---|---|
+| L2 隔离回归 | 票 22 Comments：真实 Docker 下 `while(true)`、`System.exit(0)`、泄漏非守护线程三种用例后下一次测试正常 | **PASS**；超时用例 `TIMEOUT` 后下一次 8/8 通过 |
+| L2 热测耗时 | 票 22 Comments：真实 Docker 29.4.0，20 次连续热运行，`--network none --memory 768m --pids-limit 128` | 子 JVM 测试 `testMs` **P50=196ms / P95=209ms**；进程内 `javac` **P50=78ms / P95=105ms**；端到端 socket `wallMs` **P50=305ms / P95=346ms** |
+| 全量门禁 | 票 34 Comments：`node scripts/verify.mjs --quick --build` | **PASS**（exit 0）：Java/Go/前端/runner 编译通过；`DEP0190` 0 次；入口 chunk 与生产 LOC 均在预算内（具体值见当次输出，不在本台账固化） |
 
-### 2. PostgreSQL 并发闭环与快速回归门禁
-- 临时隔离 PostgreSQL 容器实跑 `CopilotReplayEvalTest,PublicationConcurrencyTest`：**`2/2` 通过**（0 失败 / 0 错误 / 0 跳过；含完整 71 步 Flyway 迁移与并发 `Idempotency-Key` 竞态验证）。
-- 临时隔离 PostgreSQL 容器实跑 Failsafe 持久化套件（71 步迁移）：`OutboxPersistenceIT` `4/4`、`CopilotPersistenceIT` `157/157`（跳过 `7` 项需 `COPILOT_LIVE_DEEPSEEK=1` 的在线模型测例）、`LlmProxyPersistenceIT` `12/12`、`ModelConnectionPersistenceIT` `32/32`（跳过 `2` 项需 `MODEL_ACCESS_LIVE_DEEPSEEK=1` 的在线模型测例）、`ProviderPresetRetirementIT` `1/1`、`SkillPersistenceIT` `1/1`、`CommandPersistenceIT` `14/14`、`ReportTimelinePersistenceIT` `2/2`、`WorkspaceRetentionPersistenceIT` `10/10`、`CopilotConversationMigrationIT` `1/1`、`CopilotExploreMigrationIT` `1/1`（0 失败 / 0 错误）。
-- `verify.mjs --quick`（未配置 `COPILOT_IT_JDBC_URL` 时跳过上述 2 个外部 PG 测试）：覆盖 Java Checkstyle（`0` 违规）、单测与架构规则（`552` 项含 `2` 项跳过）、Go 宿主单测与 Linux 编译/`vet`、Node 发布契约测试（`37` 项）与前端 `typecheck` / `lint`（`0` error，`26` 既有 warning）/ `test:unit`（`89` 文件 `367` 项）。
-- `PYTHON_PYTEST` 静态发布路径：通过 `V67` 数据库约束、`PublicationConcurrencyTest` 与 `AdminProblemStoreTest` 证明同一 `Idempotency-Key` 并发竞态与异包冲突（`409 IDEMPOTENCY_CONFLICT`）严格收敛，且对运行时启动保持 `EXECUTION_UNSUPPORTED`（fail-closed）。
+## 未测项（已明确原因与复现入口）
 
----
+| 项目 | 状态 | 原因 | 复现入口 |
+|---|---|---|---|
+| 浏览器静置 60s 空闲请求数 | **未测** | 缺少浏览器自动化与网络抓包脚本；`--quick` 不启动浏览器 | 启动 `node scripts/dev.mjs` 后打开工作台，用浏览器 DevTools Network 或 Playwright 记录 60s 内请求数；预期除 SSE 外无轮询 |
+| 端到端单文件保存延迟 | **未测** | 没有前端到 Java 到 Go 的计时基准脚本 | 在真实工作台保存单文件时记录 `PUT /api/exercises/{id}/files/save` 的客户端与服务端耗时；或在 Go 层对 `ApplyBatch` 做基准 |
+| 三题 Base+Challenge 全量回归 | **未测** | 票 22 只覆盖 `cart-total` 的真实 Docker L2 回归；未在三道题上逐一跑 Base 与 Challenge | 对 `problems/` 下每道题创建演练，分别运行 `run_tests` 的 Base/Challenge 并记录 `test_runs` |
+| Go `-race` | **未测** | 本机 Windows/MinGW 运行时与 Go race 运行时冲突，`go test -race ./...` 退出 `0xc0000139`（票 22 已记录的环境问题） | 在 Linux/CGO 环境或容器中执行 `cd backend/sandbox && go test -race ./...` |
+| `node scripts/generate-proto.mjs` | **未测** | 本机没有 `protoc`/Go 插件；CI 已移除生成步骤，Go 绑定作为提交产物存在 | 安装 `protoc`、`protoc-gen-go`、`protoc-gen-go-grpc` 后运行；Java stub 由 Maven 编译期生成 |
+| 本地最终 `--quick --build` 全量复跑 | **未完成** | 复审修复后的本地统一门禁在 Java 阶段因宿主内存不足被中止；等价的 CI heavy `node scripts/verify.mjs --build` 已在 `75cd618` 全绿（见“CI 复跑”），本地 Java 全量 148/148 已通过 | 在内存充足时于仓库根目录重跑 `node scripts/verify.mjs --quick --build` |
+| 完整 `node scripts/dev.mjs` 全栈 | **未测** | 会在宿主机启动 PostgreSQL/Redis 与长驻 Go/Java/Vite；本次只做模块级验证 | 配置未跟踪 `.env` 后运行 `node scripts/dev.mjs` |
 
-## 三、Tier 3：前端静态检查、组件单测与集成测试
+## 复现约定
 
-- 覆盖链路：
-  - `npm --prefix frontend run typecheck`（`vue-tsc --noEmit`）与 `npm --prefix frontend run lint`（零 error；保留既有无关组件 26 条既有 warning 口径）
-  - `npm --prefix frontend run test:unit`：含 `CatalogPage.test.ts`、`CopilotTelemetryCard.test.ts`、`AdminOperationsPage.test.ts`、`AppShell.test.ts`、`CopilotUsage.test.ts` 等全量组件与状态单测
-  - `npm --prefix frontend run test:ui`、`npm --prefix frontend run test:integration` 与 `npm --prefix frontend run build`：基于可控 fixture / mock transport 与 Vue Router 驱动的前端交互验证
-- 浏览器烟雾外未覆盖项：`/admin/operations` 页面交互通过 Vitest + `@vue/test-utils` 与 API contract 校验完成，未单独编写 Playwright 管理员运营端 E2E 用例；`copilot-browser` 需真实收费大模型凭证，按环境变量门控显式触发。
+- 所有命令均在仓库根目录或标注的子目录执行；Java 使用仓库自带 `mvnw`/`mvnw.cmd`，不依赖全局 Maven。
+- 真实 Docker 证据需要 Linux containers 模式、`codecraft-runner:latest` 镜像，以及可用的 `codecraft_sandbox_internal` 网络（Go 会自动创建或校验）。
+- 含密钥的 `.env` 不进入仓库；台账不记录任何真实密钥或令牌。
+- 新的实测结果应更新本台账并注明日期、环境与基线 commit；未运行的项目保持“未测”，不用替身结果替代真实环境结论。
