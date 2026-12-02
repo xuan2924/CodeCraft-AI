@@ -19,9 +19,9 @@ import (
 
 type fakeRunner struct{}
 
-func (fakeRunner) Ready() bool             { return true }
-func (fakeRunner) ActiveContainers() uint32 { return 1 }
-func (fakeRunner) MaxContainers() uint32    { return 8 }
+func (fakeRunner) Ready(context.Context) bool            { return true }
+func (fakeRunner) ActiveContainers() uint32              { return 1 }
+func (fakeRunner) MaxContainers() uint32                 { return 8 }
 func (fakeRunner) EvictExercise(context.Context, string) {}
 func (fakeRunner) Close(context.Context)                 {}
 

@@ -72,7 +72,7 @@ func verifyRPCKey(ctx context.Context, expected string) error {
 func (s *Server) Health(ctx context.Context, _ *sandboxv1.HealthRequest) (*sandboxv1.HealthResponse, error) {
 	return &sandboxv1.HealthResponse{
 		NodeId:           s.nodeID,
-		Ready:            s.runner.Ready(),
+		Ready:            s.runner.Ready(ctx),
 		ActiveContainers: s.runner.ActiveContainers(),
 		MaxContainers:    s.runner.MaxContainers(),
 		LoadedProblems:   s.ws.LoadedProblems(),
@@ -382,7 +382,14 @@ func (s *Server) AttachTerminal(stream grpc.BidiStreamingServer[sandboxv1.Termin
 		_ = stream.Send(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Error{Error: err.Error()}})
 		return nil
 	}
-	defer term.Close()
+
+	var readDone chan struct{}
+	defer func() {
+		_ = term.Close()
+		if readDone != nil {
+			<-readDone
+		}
+	}()
 
 	var sendMu sync.Mutex
 	sendFrame := func(f *sandboxv1.TerminalServerFrame) error {
@@ -394,7 +401,7 @@ func (s *Server) AttachTerminal(stream grpc.BidiStreamingServer[sandboxv1.Termin
 		return err
 	}
 
-	readDone := make(chan struct{})
+	readDone = make(chan struct{})
 	go func() {
 		defer close(readDone)
 		buf := make([]byte, 8192)
@@ -430,7 +437,9 @@ func (s *Server) AttachTerminal(stream grpc.BidiStreamingServer[sandboxv1.Termin
 			}
 		case *sandboxv1.TerminalClientFrame_Resize:
 			if f.Resize != nil {
-				_ = term.Resize(stream.Context(), f.Resize.GetCols(), f.Resize.GetRows())
+				if err := term.Resize(stream.Context(), f.Resize.GetCols(), f.Resize.GetRows()); err != nil {
+					_ = sendFrame(&sandboxv1.TerminalServerFrame{Frame: &sandboxv1.TerminalServerFrame_Error{Error: err.Error()}})
+				}
 			}
 		case *sandboxv1.TerminalClientFrame_Sync:
 			if f.Sync {
