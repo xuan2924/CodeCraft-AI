@@ -6,6 +6,7 @@ import ai.codecraft.auth.AuthService;
 import ai.codecraft.common.ApiResponse;
 import ai.codecraft.model.ModelDtos.ModelConfigRequest;
 import ai.codecraft.model.ModelDtos.ModelConfigView;
+import ai.codecraft.model.ModelDtos.ModelSaveResult;
 import ai.codecraft.model.ModelDtos.ModelTarget;
 import ai.codecraft.model.ModelDtos.TestConnectionResult;
 import ai.codecraft.model.ModelDtos.UsageSummary;
@@ -38,17 +39,21 @@ public class ModelController {
     }
 
     @PostMapping("/api/models")
-    public ApiResponse<ModelConfigView> createPersonal(@RequestBody ModelConfigRequest body, HttpServletRequest req) {
-        return ApiResponse.ok(configService.createPersonal(AuthInterceptor.current(req), body));
+    public ApiResponse<ModelSaveResult> createPersonal(@RequestBody ModelConfigRequest body, HttpServletRequest req) {
+        UserSession user = AuthInterceptor.current(req);
+        ModelConfigView saved = configService.createPersonal(user, body);
+        return ApiResponse.ok(probePersonalSave(user, saved));
     }
 
     @PutMapping("/api/models/{id}")
-    public ApiResponse<ModelConfigView> updatePersonal(
+    public ApiResponse<ModelSaveResult> updatePersonal(
         @PathVariable UUID id,
         @RequestBody ModelConfigRequest body,
         HttpServletRequest req
     ) {
-        return ApiResponse.ok(configService.updatePersonal(AuthInterceptor.current(req), id, body));
+        UserSession user = AuthInterceptor.current(req);
+        ModelConfigView saved = configService.updatePersonal(user, id, body);
+        return ApiResponse.ok(probePersonalSave(user, saved));
     }
 
     @DeleteMapping("/api/models/{id}")
@@ -78,12 +83,16 @@ public class ModelController {
     }
 
     @PutMapping("/api/admin/models/{roleBinding}")
-    public ApiResponse<ModelConfigView> upsertPlatform(
+    public ApiResponse<ModelSaveResult> upsertPlatform(
         @PathVariable String roleBinding,
         @RequestBody ModelConfigRequest body,
         HttpServletRequest req
     ) {
-        return ApiResponse.ok(configService.upsertPlatform(AuthInterceptor.current(req), roleBinding.toUpperCase(), body));
+        UserSession admin = AuthInterceptor.current(req);
+        String role = roleBinding.toUpperCase(Locale.ROOT);
+        ModelConfigView saved = configService.upsertPlatform(admin, role, body);
+        ModelTarget target = configService.resolvePlatformRole(role);
+        return ApiResponse.ok(new ModelSaveResult(saved, gateway.testConnection(admin.userId(), target)));
     }
 
     @PostMapping("/api/admin/models/{roleBinding}/test")
@@ -100,5 +109,11 @@ public class ModelController {
         HttpServletRequest req
     ) {
         return ApiResponse.ok(configService.platformUsageSummary(AuthInterceptor.current(req), modelConfigId));
+    }
+
+    /** Save endpoints report connectivity synchronously so the client can surface a definitive result. */
+    private ModelSaveResult probePersonalSave(UserSession user, ModelConfigView saved) {
+        ModelTarget target = configService.resolvePersonal(user.userId(), saved.id());
+        return new ModelSaveResult(saved, gateway.testConnection(user.userId(), target));
     }
 }

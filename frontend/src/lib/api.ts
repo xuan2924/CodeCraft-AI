@@ -16,6 +16,7 @@ import type {
   InterviewerMessage,
   ModelConfig,
   ModelConfigPayload,
+  ModelSaveResult,
   ProblemSummary,
   SkillItem,
   TestConnectionResult,
@@ -124,16 +125,16 @@ export const authApi = {
 
 export const modelApi = {
   listPersonal: () => request<ModelConfig[]>('/api/models'),
-  createPersonal: (body: ModelConfigPayload) => request<ModelConfig>('/api/models', { method: 'POST', body }),
+  createPersonal: (body: ModelConfigPayload) => request<ModelSaveResult>('/api/models', { method: 'POST', body }),
   updatePersonal: (id: string, body: ModelConfigPayload) =>
-    request<ModelConfig>(`/api/models/${id}`, { method: 'PUT', body }),
+    request<ModelSaveResult>(`/api/models/${id}`, { method: 'PUT', body }),
   deletePersonal: (id: string) => request<void>(`/api/models/${id}`, { method: 'DELETE' }),
   testPersonal: (id: string) => request<TestConnectionResult>(`/api/models/${id}/test`, { method: 'POST' }),
   usage: (exerciseId?: string) =>
     request<UsageSummary>(exerciseId ? `/api/models/usage?exerciseId=${encodeURIComponent(exerciseId)}` : '/api/models/usage'),
   listPlatform: () => request<ModelConfig[]>('/api/admin/models'),
   upsertPlatform: (roleBinding: 'INTERVIEWER' | 'EVALUATOR', body: ModelConfigPayload) =>
-    request<ModelConfig>(`/api/admin/models/${roleBinding}`, { method: 'PUT', body }),
+    request<ModelSaveResult>(`/api/admin/models/${roleBinding}`, { method: 'PUT', body }),
   testPlatform: (roleBinding: 'INTERVIEWER' | 'EVALUATOR') =>
     request<TestConnectionResult>(`/api/admin/models/${roleBinding}/test`, { method: 'POST' }),
 };

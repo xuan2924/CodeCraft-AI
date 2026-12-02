@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Source:** Spec & Standards review of ticket 03
 
@@ -23,3 +23,24 @@
 - `backend/server/src/main/resources/prompts/platform/check.txt`
 
 ## Comments
+
+### 诊断（2026-12-02）
+- 卡死根因在测试夹具而非生产代码：两个取消用例的 try-with-resources 先关闭 `serverPool` 再关闭 `serverSocket`，accept 线程永久阻塞在 `accept()`，`ExecutorService.close()` 等不到终止。用 `jstack` 定位到 `ModelSaveProbeAndGatewaySafetyTest:355` 的 `ExecutorService.close`，已把 `serverSocket` 调整为先关闭。
+- 修复夹具后的 RED：`probeSucceedsForAnthropicThinkingEnabledModel`（maxOutput=64 ≤ budget=1024）、`probeUsesShortTimeoutAndNeverAutoRetriesOnTimeout`（探测读超时 60s）、两个取消用例（超时/中断后上游 TCP 未断开）。
+- 错误脱敏测试原先因 JDK 在固定长度流式模式下丢弃 401 错误体而“假绿”；改用 400 响应体并断言错误仍可读（含 "Incorrect API key"）后再脱敏，测试才真正覆盖泄漏路径。
+
+### 实现
+- 保存个人/平台模型后同步探测并返回 `ModelSaveResult(config, probe)`；探测读/连接超时封顶 10s，不作自动重试；平台页签使用独立表单。
+- Anthropic thinking 探测下限修正：`max_tokens` 至少为 `budget+1`。
+- `ModelGateway` 用 `CallCancellation` 在 `done.get` 超时/线程中断时 disconnect 上游连接并中断读取线程；`concurrencyGate` 始终在 finally 释放。
+- `SecretCipher.mask` 对 ≤8 位密钥一律 `****`；新增 `SecretCipher.redact`，`ModelConfigRequest.toString()`、网关日志与客户端错误消息统一脱敏。
+- `SettingsView.vue`：平台独立表单与测试按钮、保存后清空 apiKey、label/aria-label/`type="button"`、四个空态、删除/测试/删除 Skill 异常提示；新增 `SettingsView.test.ts`。
+- 删除未被引用的 `prompts/platform/check.txt`。
+
+### 验证（本机，合入 `feat/refactor-v3-fixes` 后复跑）
+- `cd backend/server && ./mvnw -Dtest=ModelSaveProbeAndGatewaySafetyTest -DfailIfNoTests=false test` → 9 tests, 0 failures。
+- `cd backend/server && ./mvnw test` → 113 tests, 0 failures, BUILD SUCCESS（含真实 PG 的 `SchemaCascadeIntegrationTest` 6 项）。
+- `cd frontend && npm run typecheck && npm run lint && npm run test:unit` → 通过；单测 14 文件 / 51 用例（含新增 `SettingsView.test.ts`）。
+- `go -C backend/sandbox test -count=1 ./...` 与 `go -C backend/sandbox vet ./...` → 通过（合入分支的 Go 改动回归）。
+- `node scripts/verify.mjs --docs` → 0 error(s), 26 docs scanned。
+- 以上为 Java 替身/本机单测与真实 PG 集成测试，未做真实 Docker 沙箱或浏览器实跑。

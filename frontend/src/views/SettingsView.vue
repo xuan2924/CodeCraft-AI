@@ -2,7 +2,7 @@
 import { CheckCircle2, Plus, Trash2, Zap } from '@lucide/vue';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import AppHeader from '@/components/AppHeader.vue';
 import { authApi, modelApi, skillApi } from '@/lib/api';
 import { meQueryOptions } from '@/lib/auth';
@@ -39,40 +39,96 @@ const modelForm = reactive({
   thinkingMode: 'OFF' as 'OFF' | 'ON',
 });
 
+const platformForm = reactive({
+  name: '',
+  preset: 'OPENAI',
+  protocol: 'OPENAI_CHAT' as ModelProtocol,
+  baseUrl: 'https://api.openai.com/v1',
+  modelId: 'gpt-4o-mini',
+  apiKey: '',
+});
+
 const skillForm = reactive({ name: '', description: '', content: '', enabled: true });
 const userForm = reactive({ username: '', password: '', role: 'USER' as 'USER' | 'ADMIN' });
 const platformRole = ref<'INTERVIEWER' | 'EVALUATOR'>('INTERVIEWER');
+const platformTestKey = computed(() => `platform:${platformRole.value}`);
+
+function failedProbe(message: string): TestConnectionResult {
+  return { ok: false, latencyMs: 0, modelId: '', preview: null, error: message };
+}
+
+function probeNotice(prefix: string, probe: TestConnectionResult): string {
+  return probe.ok
+    ? `${prefix}；连通成功 (${probe.latencyMs} ms)${probe.preview ? `: ${probe.preview}` : ''}`
+    : `${prefix}；连通失败: ${probe.error ?? '未知错误'}`;
+}
 
 async function addModel() {
   notice.value = '';
   try {
-    await modelApi.createPersonal({ ...modelForm });
+    const result = await modelApi.createPersonal({ ...modelForm });
     modelForm.name = '';
     modelForm.apiKey = '';
     await qc.invalidateQueries({ queryKey: ['models'] });
-    notice.value = '模型配置已加密保存（AES-256-GCM）';
+    notice.value = probeNotice('模型配置已加密保存（AES-256-GCM）', result.probe);
   } catch (err) {
     notice.value = err instanceof Error ? err.message : '保存失败';
   }
 }
 
 async function deleteModel(id: string) {
-  await modelApi.deletePersonal(id);
-  await qc.invalidateQueries({ queryKey: ['models'] });
+  notice.value = '';
+  try {
+    await modelApi.deletePersonal(id);
+    const remaining = { ...testResult.value };
+    delete remaining[id];
+    testResult.value = remaining;
+    await qc.invalidateQueries({ queryKey: ['models'] });
+    notice.value = '模型配置已删除';
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '删除模型失败';
+  }
 }
 
 async function testModel(id: string) {
-  testResult.value = { ...testResult.value, [id]: await modelApi.testPersonal(id) };
+  notice.value = '';
+  try {
+    testResult.value = { ...testResult.value, [id]: await modelApi.testPersonal(id) };
+  } catch (err) {
+    testResult.value = {
+      ...testResult.value,
+      [id]: failedProbe(err instanceof Error ? err.message : '测试连通失败'),
+    };
+  }
 }
 
 async function savePlatformModel() {
   notice.value = '';
   try {
-    await modelApi.upsertPlatform(platformRole.value, { ...modelForm, name: modelForm.name || platformRole.value });
+    const result = await modelApi.upsertPlatform(platformRole.value, {
+      ...platformForm,
+      name: platformForm.name || platformRole.value,
+    });
+    platformForm.apiKey = '';
     await qc.invalidateQueries({ queryKey: ['platform-models'] });
-    notice.value = `平台角色 ${platformRole.value} 模型已更新`;
+    notice.value = probeNotice(`平台角色 ${platformRole.value} 模型已更新`, result.probe);
   } catch (err) {
     notice.value = err instanceof Error ? err.message : '保存失败';
+  }
+}
+
+async function testPlatformModel() {
+  notice.value = '';
+  try {
+    testResult.value = {
+      ...testResult.value,
+      [platformTestKey.value]: await modelApi.testPlatform(platformRole.value),
+    };
+  } catch (err) {
+    testResult.value = {
+      ...testResult.value,
+      [platformTestKey.value]: failedProbe(err instanceof Error ? err.message : '测试连通失败'),
+    };
   }
 }
 
@@ -91,8 +147,14 @@ async function addSkill() {
 }
 
 async function deleteSkill(id: string) {
-  await skillApi.remove(id);
-  await qc.invalidateQueries({ queryKey: ['skills'] });
+  notice.value = '';
+  try {
+    await skillApi.remove(id);
+    await qc.invalidateQueries({ queryKey: ['skills'] });
+    notice.value = 'Skill 已删除';
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : '删除 Skill 失败';
+  }
 }
 
 async function addUser() {
@@ -115,6 +177,8 @@ async function addUser() {
     <main class="mx-auto w-full max-w-5xl flex-1 p-6">
       <div
         v-if="notice"
+        role="status"
+        aria-live="polite"
         class="mb-4 rounded-lg border border-indigo-500/40 bg-indigo-950/30 px-4 py-2 text-xs text-indigo-200"
       >
         {{ notice }}
@@ -199,11 +263,13 @@ async function addUser() {
             <input
               v-model="modelForm.name"
               required
+              aria-label="个人模型配置名称"
               placeholder="配置名称（如 DeepSeek V3）"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
             <select
               v-model="modelForm.protocol"
+              aria-label="个人模型协议"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
               <option value="OPENAI_CHAT">
@@ -219,12 +285,14 @@ async function addUser() {
             <input
               v-model="modelForm.modelId"
               required
+              aria-label="个人模型 modelId"
               placeholder="modelId"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
             <input
               v-model="modelForm.baseUrl"
               required
+              aria-label="个人模型 Base URL"
               placeholder="Base URL"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white md:col-span-2"
             >
@@ -232,6 +300,7 @@ async function addUser() {
               v-model="modelForm.apiKey"
               required
               type="password"
+              aria-label="个人模型 API Key"
               placeholder="API Key (AES-GCM 加密存储)"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
@@ -266,18 +335,28 @@ async function addUser() {
               </div>
               <div class="flex items-center gap-2">
                 <button
+                  type="button"
+                  :aria-label="`测试模型 ${m.name} 的连通性`"
                   class="flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-slate-200 hover:bg-slate-800"
                   @click="testModel(m.id)"
                 >
                   <Zap class="h-3.5 w-3.5 text-amber-400" /> 测连通
                 </button>
                 <button
+                  type="button"
+                  :aria-label="`删除模型配置 ${m.name}`"
                   class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
                   @click="deleteModel(m.id)"
                 >
                   <Trash2 class="h-3.5 w-3.5" />
                 </button>
               </div>
+            </div>
+            <div
+              v-if="models && models.length === 0"
+              class="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500"
+            >
+              暂无个人模型配置
             </div>
           </div>
         </TabsContent>
@@ -294,12 +373,14 @@ async function addUser() {
               <input
                 v-model="skillForm.name"
                 required
+                aria-label="Skill 名称"
                 placeholder="Skill 名称（如 java-concurrency）"
                 class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               >
               <input
                 v-model="skillForm.description"
                 required
+                aria-label="Skill 简短描述"
                 placeholder="简短描述（注入系统提示词元数据）"
                 class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
               >
@@ -308,6 +389,7 @@ async function addUser() {
               v-model="skillForm.content"
               required
               rows="4"
+              aria-label="Skill Markdown 指令内容"
               placeholder="完整 Markdown 指令内容（Copilot 按需调用 read_skill 读取）"
               class="w-full rounded border border-slate-700 bg-slate-950 p-3 text-white"
             />
@@ -334,11 +416,19 @@ async function addUser() {
                 </div>
               </div>
               <button
+                type="button"
+                :aria-label="`删除 Skill ${s.name}`"
                 class="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
                 @click="deleteSkill(s.id)"
               >
                 <Trash2 class="h-3.5 w-3.5" />
               </button>
+            </div>
+            <div
+              v-if="skills && skills.length === 0"
+              class="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500"
+            >
+              暂无 Skill，创建后可被 Copilot 按需读取
             </div>
           </div>
         </TabsContent>
@@ -348,35 +438,125 @@ async function addUser() {
           value="platform"
           class="space-y-4 text-xs"
         >
-          <div class="flex items-center gap-3">
-            <select
-              v-model="platformRole"
-              class="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-white"
-            >
-              <option value="INTERVIEWER">
-                INTERVIEWER (面试官)
-              </option>
-              <option value="EVALUATOR">
-                EVALUATOR (评测官)
-              </option>
-            </select>
-            <button
-              class="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500"
-              @click="savePlatformModel"
-            >
-              <CheckCircle2 class="h-3.5 w-3.5" /> 用上方表单绑定为平台角色模型
-            </button>
-          </div>
-          <div
-            v-for="pm in platformModels"
-            :key="pm.id"
-            class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5"
+          <form
+            class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+            @submit.prevent="savePlatformModel"
           >
-            <div class="font-semibold text-indigo-300">
-              {{ pm.roleBinding }} · {{ pm.modelId }}
+            <div class="grid gap-3 md:grid-cols-3">
+              <label class="flex flex-col gap-1">
+                <span class="text-slate-400">平台角色</span>
+                <select
+                  v-model="platformRole"
+                  aria-label="平台模型角色"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+                  <option value="INTERVIEWER">
+                    INTERVIEWER (面试官)
+                  </option>
+                  <option value="EVALUATOR">
+                    EVALUATOR (评测官)
+                  </option>
+                </select>
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-slate-400">配置名称（默认使用角色名）</span>
+                <input
+                  v-model="platformForm.name"
+                  aria-label="平台模型配置名称"
+                  placeholder="可选"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-slate-400">协议</span>
+                <select
+                  v-model="platformForm.protocol"
+                  aria-label="平台模型协议"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+                  <option value="OPENAI_CHAT">
+                    OPENAI_CHAT
+                  </option>
+                  <option value="OPENAI_RESPONSES">
+                    OPENAI_RESPONSES
+                  </option>
+                  <option value="ANTHROPIC">
+                    ANTHROPIC
+                  </option>
+                </select>
+              </label>
+              <label class="flex flex-col gap-1 md:col-span-2">
+                <span class="text-slate-400">Base URL</span>
+                <input
+                  v-model="platformForm.baseUrl"
+                  required
+                  aria-label="平台模型 Base URL"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-slate-400">modelId</span>
+                <input
+                  v-model="platformForm.modelId"
+                  required
+                  aria-label="平台模型 modelId"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
+              <label class="flex flex-col gap-1 md:col-span-2">
+                <span class="text-slate-400">API Key（留空则保留已存密钥）</span>
+                <input
+                  v-model="platformForm.apiKey"
+                  type="password"
+                  aria-label="平台模型 API Key"
+                  autocomplete="new-password"
+                  placeholder="API Key (AES-GCM 加密存储)"
+                  class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                >
+              </label>
             </div>
-            <div class="text-slate-400">
-              {{ pm.protocol }} · {{ pm.baseUrl }} · Key {{ pm.apiKeyMasked }}
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                class="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500"
+              >
+                <CheckCircle2 class="h-3.5 w-3.5" /> 保存平台角色模型
+              </button>
+              <button
+                type="button"
+                aria-label="测试当前平台角色模型连通性"
+                class="flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
+                @click="testPlatformModel"
+              >
+                <Zap class="h-3.5 w-3.5 text-amber-400" /> 测连通
+              </button>
+            </div>
+            <div
+              v-if="testResult[platformTestKey]"
+              class="text-[11px]"
+              :class="testResult[platformTestKey].ok ? 'text-emerald-400' : 'text-rose-400'"
+            >
+              {{ testResult[platformTestKey].ok ? `连通成功 (${testResult[platformTestKey].latencyMs} ms): ${testResult[platformTestKey].preview}` : testResult[platformTestKey].error }}
+            </div>
+          </form>
+          <div class="space-y-2">
+            <div
+              v-for="pm in platformModels"
+              :key="pm.id"
+              class="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5"
+            >
+              <div class="font-semibold text-indigo-300">
+                {{ pm.roleBinding }} · {{ pm.modelId }}
+              </div>
+              <div class="text-slate-400">
+                {{ pm.protocol }} · {{ pm.baseUrl }} · Key {{ pm.apiKeyMasked }}
+              </div>
+            </div>
+            <div
+              v-if="platformModels && platformModels.length === 0"
+              class="rounded-xl border border-dashed border-slate-800 p-4 text-center text-slate-500"
+            >
+              暂无平台角色模型配置
             </div>
           </div>
         </TabsContent>
@@ -393,6 +573,7 @@ async function addUser() {
             <input
               v-model="userForm.username"
               required
+              aria-label="新成员用户名"
               placeholder="用户名"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
@@ -400,11 +581,13 @@ async function addUser() {
               v-model="userForm.password"
               required
               type="password"
+              aria-label="新成员初始密码"
               placeholder="初始密码 (>=8位)"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
             <select
               v-model="userForm.role"
+              aria-label="新成员角色"
               class="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
               <option value="USER">
@@ -432,6 +615,12 @@ async function addUser() {
                 <span class="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-indigo-300">{{ u.role }}</span>
               </div>
               <span class="text-slate-400">{{ u.disabled ? '已禁用' : '正常' }}</span>
+            </div>
+            <div
+              v-if="users && users.length === 0"
+              class="px-4 py-4 text-center text-slate-500"
+            >
+              暂无成员
             </div>
           </div>
         </TabsContent>

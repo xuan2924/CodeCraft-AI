@@ -87,10 +87,18 @@ public class SecretCipher {
     }
 
     public static String mask(String secret) {
-        if (secret == null || secret.length() <= 6) {
+        if (secret == null || secret.length() <= 8) {
             return "****";
         }
         return secret.substring(0, 3) + "****" + secret.substring(secret.length() - 4);
+    }
+
+    /** Replaces every exact occurrence of {@code secret} so it never reaches logs or client-facing messages. */
+    public static String redact(String text, String secret) {
+        if (text == null || secret == null || secret.isBlank()) {
+            return text;
+        }
+        return text.replace(secret, mask(secret));
     }
 
     @Override
