@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ai.codecraft.common.AppProperties;
 import ai.codecraft.exercise.ExerciseDtos.ExerciseView;
 import ai.codecraft.exercise.ExerciseService;
 import ai.codecraft.exercise.ProblemCatalog;
@@ -84,7 +85,19 @@ class ExerciseLaunchTestInvariantsTest {
                 mock(ModelConfigService.class),
                 mock(ProxyTokenService.class),
                 exec,
-                new ObjectMapper()
+                new ObjectMapper(),
+                new AppProperties(
+                    "http://localhost:5173",
+                    "problems",
+                    "",
+                    false,
+                    "admin",
+                    "admin",
+                    null,
+                    null,
+                    null,
+                    null
+                )
             );
 
             assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
