@@ -2,6 +2,7 @@ package ai.codecraft.model;
 
 import ai.codecraft.auth.AuthInterceptor;
 import ai.codecraft.auth.AuthModels.UserSession;
+import ai.codecraft.auth.AuthService;
 import ai.codecraft.common.ApiResponse;
 import ai.codecraft.model.ModelDtos.ModelConfigRequest;
 import ai.codecraft.model.ModelDtos.ModelConfigView;
@@ -87,7 +88,16 @@ public class ModelController {
     @PostMapping("/api/admin/models/{roleBinding}/test")
     public ApiResponse<TestConnectionResult> testPlatform(@PathVariable String roleBinding, HttpServletRequest req) {
         UserSession admin = AuthInterceptor.current(req);
-        ModelTarget target = configService.resolvePlatformRole(roleBinding.toUpperCase(), admin.userId());
+        AuthService.requireAdmin(admin);
+        ModelTarget target = configService.resolvePlatformRole(roleBinding.toUpperCase());
         return ApiResponse.ok(gateway.testConnection(admin.userId(), target));
+    }
+
+    @GetMapping("/api/admin/models/usage")
+    public ApiResponse<UsageSummary> platformUsage(
+        @RequestParam(required = false) UUID modelConfigId,
+        HttpServletRequest req
+    ) {
+        return ApiResponse.ok(configService.platformUsageSummary(AuthInterceptor.current(req), modelConfigId));
     }
 }

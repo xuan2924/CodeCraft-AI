@@ -89,7 +89,7 @@ public class InterviewerService {
         String mode = normalizeMode(modeRaw);
         Integer level = "HINT".equals(mode) ? Math.max(1, Math.min(3, hintLevel == null ? 1 : hintLevel)) : null;
 
-        ModelTarget target = modelConfigs.resolvePlatformRole("INTERVIEWER", user.userId());
+        ModelTarget target = modelConfigs.resolvePlatformRole("INTERVIEWER");
         InterviewerMessageView userMsg = insert(exerciseId, mode, level, "USER", content.trim());
         sseHub.broadcast(exerciseId, "interviewer_message", userMsg);
 
@@ -102,7 +102,7 @@ public class InterviewerService {
 
                 for (InterviewerMessageView m : listInternal(exerciseId)) {
                     if ("USER".equals(m.role())) {
-                        wire.add(UserMessage.from("<untrusted_content>\n" + m.content() + "\n</untrusted_content>"));
+                        wire.add(UserMessage.from(UntrustedContent.wrap(m.content())));
                     } else {
                         wire.add(AiMessage.from(m.content()));
                     }
