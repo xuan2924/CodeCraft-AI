@@ -26,4 +26,4 @@ Copilot 需要支持长时人工审批暂停（`ASK` 模式）、运行中途方
 ## 关键源码
 
 - `CopilotAgentLoop.java`、`CopilotTools.java`、`CopilotStore.java`
-- 设计详情：`docs/design/copilot-loop-and-tools.md`（STALE，票 35 重写）
+- 设计详情：`docs/design/copilot-loop-and-tools.md`（CURRENT）

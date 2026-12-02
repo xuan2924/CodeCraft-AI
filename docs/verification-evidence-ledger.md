@@ -1,0 +1,56 @@
+# v3 验收证据台账
+
+本台账记录 v3 收口时可复现的验证命令、结果与证据来源，并明确区分“本次复跑”“历史实测记录”与“未测”。不保存 v2 的台账、实验数据或附录；v2 资料可由 tag `archive/interview-materials-v2` 恢复。
+
+## 基线与环境
+
+- **代码基线**：`e24fb07`（`feat/refactor-v3-fixes` 合入票 12–34 后的集成 tip；文档收口提交不改变被测代码）。
+- **运行环境**：Windows 11；JDK 21.0.11（Temurin）；Go 1.26.5（windows/amd64）；Node 24.9.0；npm 11.6.0；Docker 29.4.0（Linux containers）；Vitest 4.1.12。
+- **数据库**：Java 集成测试使用 Testcontainers 启动的真实 PostgreSQL 17.12。
+
+## 本次复跑（2026-12-02）
+
+| 项目 | 命令 | 结果 | 证据路径/说明 |
+|---|---|---|---|
+| Java 单测与 Checkstyle | `cd backend/server && ./mvnw test` | **PASS**；140 tests，0 failures，0 errors，0 skipped；BUILD SUCCESS | `backend/server/target/surefire-reports/`；含 `SchemaCascadeIntegrationTest` 9 项，连接真实 PostgreSQL 17.12 |
+| Go 单测 | `cd backend/sandbox && go test -count=1 ./...` | **PASS**；`cmd/sandbox`、`internal/runner`、`internal/server`、`internal/workspace` 全部通过 | 控制台输出；`internal/runner` 中真实 Docker 用例默认跳过 |
+| Go 静态检查 | `cd backend/sandbox && go vet ./...` | **PASS**（exit 0，无输出） | 控制台输出 |
+| 真实 Docker 隔离 | `cd backend/sandbox && CODECRAFT_REAL_DOCKER_TEST=1 go test -count=1 -run TestRealDockerDevContainerGitIsolationAndInternalNetwork -v ./internal/runner` | **PASS**（2.17s）：`/workspace/.git` 不存在；PG/Redis/Java/公网探测全部 `BLOCKED` | 控制台输出；使用本机 `codecraft-runner:latest` |
+| 前端类型检查 | `cd frontend && npm run typecheck` | **PASS** | `vue-tsc --noEmit` |
+| 前端 Lint | `cd frontend && npm run lint` | **PASS** | `eslint .` |
+| 前端单测 | `cd frontend && npm run test:unit` | **PASS**；16 个测试文件、72 个用例 | Vitest 控制台输出 |
+| Runner 镜像构建 | `node scripts/build-runner.mjs` | **PASS**（exit 0；Docker 29.4.0，命中本机构建缓存） | 控制台输出；镜像 `codecraft-runner:latest` |
+| 文档一致性 | `node scripts/verify.mjs --docs` | **PASS**；`0 error(s), 28 docs scanned` | 见下方“文档检查输出” |
+
+### 文档检查输出
+
+```text
+[check-docs] 0 error(s), 28 docs scanned
+```
+
+## 历史实测记录（非本次复跑，结果见原票 Comments）
+
+| 项目 | 命令/来源 | 记录结果 |
+|---|---|---|
+| L2 隔离回归 | 票 22 Comments：真实 Docker 下 `while(true)`、`System.exit(0)`、泄漏非守护线程三种用例后下一次测试正常 | **PASS**；超时用例 `TIMEOUT` 后下一次 8/8 通过 |
+| L2 热测耗时 | 票 22 Comments：真实 Docker 29.4.0，20 次连续热运行，`--network none --memory 768m --pids-limit 128` | 子 JVM 测试 `testMs` **P50=196ms / P95=209ms**；进程内 `javac` **P50=78ms / P95=105ms**；端到端 socket `wallMs` **P50=305ms / P95=346ms** |
+| 全量门禁 | 票 34 Comments：`node scripts/verify.mjs --quick --build` | **PASS**（exit 0）：Java/Go/前端/runner 编译通过；`DEP0190` 0 次；入口 chunk 与生产 LOC 均在预算内（具体值见当次输出，不在本台账固化） |
+
+## 未测项（已明确原因与复现入口）
+
+| 项目 | 状态 | 原因 | 复现入口 |
+|---|---|---|---|
+| 浏览器静置 60s 空闲请求数 | **未测** | 缺少浏览器自动化与网络抓包脚本；`--quick` 不启动浏览器 | 启动 `node scripts/dev.mjs` 后打开工作台，用浏览器 DevTools Network 或 Playwright 记录 60s 内请求数；预期除 SSE 外无轮询 |
+| 端到端单文件保存延迟 | **未测** | 没有前端到 Java 到 Go 的计时基准脚本 | 在真实工作台保存单文件时记录 `PUT /api/exercises/{id}/files/save` 的客户端与服务端耗时；或在 Go 层对 `ApplyBatch` 做基准 |
+| 三题 Base+Challenge 全量回归 | **未测** | 票 22 只覆盖 `cart-total` 的真实 Docker L2 回归；未在三道题上逐一跑 Base 与 Challenge | 对 `problems/` 下每道题创建演练，分别运行 `run_tests` 的 Base/Challenge 并记录 `test_runs` |
+| Go `-race` | **未测** | 本机 Windows/MinGW 运行时与 Go race 运行时冲突，`go test -race ./...` 退出 `0xc0000139`（票 22 已记录的环境问题） | 在 Linux/CGO 环境或容器中执行 `cd backend/sandbox && go test -race ./...` |
+| `node scripts/generate-proto.mjs` | **未测** | 本机没有 `protoc`/Go 插件；CI 已移除生成步骤，Go 绑定作为提交产物存在 | 安装 `protoc`、`protoc-gen-go`、`protoc-gen-go-grpc` 后运行；Java stub 由 Maven 编译期生成 |
+| GitHub Actions 真实运行 | **未测** | 本次只在本地执行，未触发远端 workflow | 推送分支后观察 `.github/workflows/tracer.yml` 与 `docs.yml` |
+| 完整 `node scripts/dev.mjs` 全栈 | **未测** | 会在宿主机启动 PostgreSQL/Redis 与长驻 Go/Java/Vite；本次只做模块级验证 | 配置未跟踪 `.env` 后运行 `node scripts/dev.mjs` |
+
+## 复现约定
+
+- 所有命令均在仓库根目录或标注的子目录执行；Java 使用仓库自带 `mvnw`/`mvnw.cmd`，不依赖全局 Maven。
+- 真实 Docker 证据需要 Linux containers 模式、`codecraft-runner:latest` 镜像，以及可用的 `codecraft_sandbox_internal` 网络（Go 会自动创建或校验）。
+- 含密钥的 `.env` 不进入仓库；台账不记录任何真实密钥或令牌。
+- 新的实测结果应更新本台账并注明日期、环境与基线 commit；未运行的项目保持“未测”，不用替身结果替代真实环境结论。

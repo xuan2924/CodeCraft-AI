@@ -4,8 +4,9 @@
 
 - **开发导读与权威索引**：[docs/README.md](docs/README.md)
 - **核心概念对照**：[术语表](GLOSSARY.md)
+- **验收证据台账**：[docs/verification-evidence-ledger.md](docs/verification-evidence-ledger.md)
 
-> 当前文档状态：`docs/design/*` 为 STALE（票 35 重写中），`docs/adr/0002~0008` 为 SUPERSEDED；只信 CURRENT 文档。运行 `node scripts/verify.mjs --docs` 检查文档一致性。
+> 当前文档状态：`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT，`docs/adr/0002~0008` 为 SUPERSEDED，`docs/evolution/08-v3-refactor.md` 为 HISTORICAL；只信 CURRENT 文档。运行 `node scripts/verify.mjs --docs` 检查文档一致性。
 
 ## 环境要求
 
@@ -52,4 +53,4 @@ go -C backend/sandbox test ./...
 ./backend/server/mvnw.cmd -f backend/server/pom.xml -q validate
 ```
 
-完整收口使用 `node scripts/verify.mjs --quick`（仅在当前基线可编译时；失败项如实报告）。真实 Docker/跨服务证据按 `.scratch/refactor-v3/issues/` 中票 22/34 的记录执行。
+完整收口使用 `node scripts/verify.mjs --quick`（仅在当前基线可编译时；失败项如实报告）。真实 Docker/跨服务证据按 [验收证据台账](docs/verification-evidence-ledger.md) 的命令执行，并区分实测与未测。

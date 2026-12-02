@@ -27,10 +27,12 @@
 
 | 状态 | 文档 | 用途 |
 |---|---|---|
-| CURRENT | [根 AGENTS](../AGENTS.md)、[术语表](../GLOSSARY.md)、[后端规范](../backend/AGENTS.md)、[前端规范](../frontend/AGENTS.md)、`docs/agents/*`、`docs/adr/0001`、`docs/adr/0009` | 实现依据 |
-| STALE | `docs/design/architecture.md`、`copilot-loop-and-tools.md`、`interview-evaluation.md`、`model-access-and-security.md`、`task-recovery-and-realtime.md`、`web-ide-and-toolchain.md`、`workspace-and-sandbox.md` | 票 35 重写前的 v2 设计，禁止作为依据 |
+| CURRENT | [根 AGENTS](../AGENTS.md)、[术语表](../GLOSSARY.md)、[后端规范](../backend/AGENTS.md)、[前端规范](../frontend/AGENTS.md)、`docs/agents/*`、`docs/adr/0001`、`docs/adr/0009`、[验收证据台账](verification-evidence-ledger.md) | 实现依据 |
+| CURRENT | [架构](design/architecture.md)、[Copilot 循环](design/copilot-loop-and-tools.md)、[面试与评测](design/interview-evaluation.md)、[模型与安全](design/model-access-and-security.md)、[恢复与实时](design/task-recovery-and-realtime.md)、[Web IDE 与工具链](design/web-ide-and-toolchain.md)、[工作区与沙箱](design/workspace-and-sandbox.md) | v3 设计边界 |
 | SUPERSEDED | `docs/adr/0002` ~ `docs/adr/0008` | 旧决策历史 |
-| HISTORICAL | v2 演进/实验材料已清退（tag `archive/interview-materials-v2` 可恢复）；v3 演进复盘由票 35 新建 | 历史资料 |
+| HISTORICAL | `docs/evolution/08-v3-refactor.md`；v2 演进/实验材料已清退（tag `archive/interview-materials-v2` 可恢复） | 历史资料 |
+
+当前没有 STALE 文档；若新增过时文档，必须标 `STALE` 并指向重写票。
 
 ## 源码怎么找
 
@@ -46,3 +48,4 @@
 - 启动与日常命令见 [README.md](../README.md)。
 - 文档检查：`node scripts/verify.mjs --docs`
 - 代码检查：按改动模块运行 `typecheck`/`lint`/`test:unit`/`go test`/`mvnw validate`；完整收口 `node scripts/verify.mjs --quick` 仅在绿基线上使用。
+- 实测与未测证据、真实 Docker 命令与基线 commit 见 [验收证据台账](verification-evidence-ledger.md)。
