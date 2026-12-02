@@ -15,7 +15,6 @@ console.log('[generate-proto] Generating Go gRPC bindings from backend/proto/san
 const res = spawnSync('protoc', args, {
   cwd: root,
   stdio: 'inherit',
-  shell: process.platform === 'win32',
 });
 if (res.status !== 0) {
   console.error('[generate-proto] Failed. Ensure protoc, protoc-gen-go, and protoc-gen-go-grpc are on PATH.');

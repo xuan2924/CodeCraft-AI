@@ -9,6 +9,5 @@ console.log(`[build-runner] Building L2 runner image (${tag}, without embedded p
 const res = spawnSync('docker', ['build', '-f', 'runner/Dockerfile', '-t', tag, '.'], {
   cwd: root,
   stdio: 'inherit',
-  shell: process.platform === 'win32',
 });
 process.exit(res.status ?? 1);

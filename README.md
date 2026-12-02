@@ -10,7 +10,7 @@
 ## 环境要求
 
 - JDK 21、Go 1.26、Node 24.9、npm 11.6
-- Maven：可使用 `mvn`，或仓库自带 `./backend/server/mvnw` / `mvnw.cmd`（`scripts/dev.mjs` 当前调用 `mvn`）
+- Maven：统一使用仓库自带 `./backend/server/mvnw` / `mvnw.cmd`（`scripts/dev.mjs` 与 `scripts/verify.mjs` 均通过它调用 Maven）
 - Docker Desktop / Docker Engine（**Linux containers** 模式）与 Docker Compose
 
 ## 快速启动
