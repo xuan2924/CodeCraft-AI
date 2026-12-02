@@ -90,7 +90,15 @@ public class ModelController {
     public ApiResponse<TestConnectionResult> testPlatform(@PathVariable String roleBinding, HttpServletRequest req) {
         UserSession admin = AuthInterceptor.current(req);
         AuthService.requireAdmin(admin);
-        ModelTarget target = configService.resolvePlatformRole(roleBinding.toUpperCase(Locale.ROOT), admin.userId());
+        ModelTarget target = configService.resolvePlatformRole(roleBinding.toUpperCase(Locale.ROOT));
         return ApiResponse.ok(gateway.testConnection(admin.userId(), target));
+    }
+
+    @GetMapping("/api/admin/models/usage")
+    public ApiResponse<UsageSummary> platformUsage(
+        @RequestParam(required = false) UUID modelConfigId,
+        HttpServletRequest req
+    ) {
+        return ApiResponse.ok(configService.platformUsageSummary(AuthInterceptor.current(req), modelConfigId));
     }
 }
