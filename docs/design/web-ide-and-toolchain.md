@@ -53,7 +53,7 @@
 
 仓库固定四个顶层脚本：
 
-- `scripts/generate-proto.mjs`：从 `backend/proto/sandbox.proto` 生成 Go gRPC 绑定；Java stub 由 Maven 编译期生成。
+- `scripts/generate-proto.mjs`：从 `backend/proto/sandbox.proto` 生成 Go gRPC 绑定；仅在契约变更时运行，需要 `protoc` 与 Go 插件，平时使用已提交的生成物。Java stub 由 Maven 编译期生成。
 - `scripts/build-runner.mjs`：构建 L2 runner 镜像；镜像不包含 `problems/`。
 - `scripts/dev.mjs`：解析未跟踪 `.env`，先 `docker compose up -d --wait postgres redis`，再启动 Go、Java 与 Vite；停机时终止整个子进程树。
 - `scripts/verify.mjs`：文档检查与代码门禁。
@@ -61,8 +61,8 @@
 验证入口：
 
 - `node scripts/verify.mjs --docs`：只依赖 Node 内置模块，检查文档状态标记、本地链接、反引号路径、退役文件、后端依赖边界、前端网络白名单与脚本引用。
-- `node scripts/verify.mjs --quick`：Java Checkstyle+单测、runner 源码 `javac`、Go 测试/vet、前端 typecheck/lint/单测。
-- `node scripts/verify.mjs --quick --build`：在 quick 基础上增加前端生产构建、入口 chunk 体积门禁与生产 LOC 审计。
+- `node scripts/verify.mjs --quick`：Java Checkstyle+单测、runner 源码 `javac`、Go 测试/vet、前端 typecheck/lint/单测、生产 LOC 审计。
+- `node scripts/verify.mjs --quick --build`：在 quick 基础上增加前端生产构建与入口 chunk 体积门禁。
 - 真实 Docker 证据使用 `node scripts/build-runner.mjs` 与受 `CODECRAFT_REAL_DOCKER_TEST=1` 保护的 Go 集成测试；命令与实测结果登记在 `docs/verification-evidence-ledger.md`。
 
 日常不依赖收费模型或浏览器自动化；仓库不再提供独立的全链路 Playwright 脚本。

@@ -28,6 +28,7 @@ func main() {
 	internalNet := envOr("SANDBOX_INTERNAL_NETWORK", "codecraft_sandbox_internal")
 	javaInternalURL := envOr("JAVA_INTERNAL_URL", "http://127.0.0.1:8080")
 	rpcKey := os.Getenv("SANDBOX_RPC_KEY")
+	containerUser := os.Getenv("SANDBOX_CONTAINER_USER")
 	maxContainers, err := parsePositiveInt(envOr("SANDBOX_MAX_CONTAINERS", "16"))
 	if err != nil {
 		log.Fatalf("invalid SANDBOX_MAX_CONTAINERS: %v", err)
@@ -49,6 +50,7 @@ func main() {
 		JavaInternalURL: javaInternalURL,
 		RpcKey:          rpcKey,
 		MaxContainers:   maxContainers,
+		ContainerUser:   containerUser,
 		LookupRuntime: func(problemID string) (runner.RuntimeLimits, bool) {
 			spec, ok := wsMgr.Problem(problemID)
 			if !ok {

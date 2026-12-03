@@ -53,6 +53,7 @@ func TestRealDockerDevContainerGitIsolationAndInternalNetwork(t *testing.T) {
 		InternalNetwork: "codecraft_sandbox_internal",
 		JavaInternalURL: "http://127.0.0.1:8080",
 		RpcKey:          "real-docker-test-key",
+		ContainerUser:   os.Getenv("SANDBOX_CONTAINER_USER"),
 	})
 	if err != nil {
 		t.Fatalf("NewDockerPool: %v", err)
