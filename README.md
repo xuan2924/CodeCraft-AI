@@ -6,7 +6,7 @@
 - **核心概念对照**：[术语表](GLOSSARY.md)
 - **验收证据台账**：[docs/verification-evidence-ledger.md](docs/verification-evidence-ledger.md)
 
-> 当前文档状态：`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT，`docs/adr/0002~0008` 为 SUPERSEDED，`docs/evolution/08-v3-refactor.md` 为 HISTORICAL；只信 CURRENT 文档。运行 `node scripts/verify.mjs --docs` 检查文档一致性。
+> 当前文档状态：`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT，`docs/adr/0002~0008` 为 SUPERSEDED；只信 CURRENT 文档。历史材料不保留，可由 git 历史恢复。运行 `node scripts/verify.mjs --docs` 检查文档一致性。
 
 ## 环境要求
 

@@ -57,6 +57,7 @@ const retiredPaths = [
   'docs/evolution/05-minimal-tools-depth.md',
   'docs/evolution/06-cas-harness-and-golden-path.md',
   'docs/evolution/07-execution-attribution-and-family-budget.md',
+  'docs/evolution/08-v3-refactor.md',
 ];
 
 const retiredBasenames = [

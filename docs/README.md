@@ -1,6 +1,6 @@
 # 开发导读与权威索引
 
-这份文档只做开发导航，不承担面试复习职责。先读本页，再按状态索引进入 CURRENT 文档；STALE/SUPERSEDED/HISTORICAL 仅用于理解历史，不作为实现依据。
+这份文档只做开发导航，不承担面试复习职责。先读本页，再按状态索引进入 CURRENT 文档；STALE/SUPERSEDED 仅用于理解历史，不作为实现依据。
 
 ## 五分钟心智模型
 
@@ -29,9 +29,8 @@
 | CURRENT | [根 AGENTS](../AGENTS.md)、[术语表](../GLOSSARY.md)、[后端规范](../backend/AGENTS.md)、[前端规范](../frontend/AGENTS.md)、`docs/agents/*`、`docs/adr/0001`、`docs/adr/0009`、[验收证据台账](verification-evidence-ledger.md) | 实现依据 |
 | CURRENT | [架构](design/architecture.md)、[Copilot 循环](design/copilot-loop-and-tools.md)、[面试与评测](design/interview-evaluation.md)、[模型与安全](design/model-access-and-security.md)、[恢复与实时](design/task-recovery-and-realtime.md)、[Web IDE 与工具链](design/web-ide-and-toolchain.md)、[工作区与沙箱](design/workspace-and-sandbox.md) | 设计边界 |
 | SUPERSEDED | `docs/adr/0002` ~ `docs/adr/0008` | 旧决策历史 |
-| HISTORICAL | `docs/evolution/08-v3-refactor.md`；v2 演进/实验材料已清退（tag `archive/interview-materials-v2` 可恢复） | 历史资料 |
 
-当前没有 STALE 文档；若新增过时文档，必须标 `STALE` 并指向重写票。
+当前没有 STALE 文档；若新增过时文档，必须标 `STALE` 并指向重写票。历史材料不保留：v2 材料见 tag `archive/interview-materials-v2`，v3 阶段规格、票与复盘见合并提交 `75c3628`。
 
 ## 源码怎么找
 

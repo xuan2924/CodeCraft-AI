@@ -10,12 +10,13 @@
 2. 跨端契约：`backend/proto/sandbox.proto`
 3. 数据库基线：`backend/server/src/main/resources/db/migration/V1__init.sql`
 
-文档状态只认四种：
+文档状态只认三种：
 
 - **CURRENT**：已按当前实现核对，可作为实现依据。本文件、`README.md`、`GLOSSARY.md`、`docs/README.md`、`docs/agents/*`、`backend/AGENTS.md`、`frontend/AGENTS.md`、`docs/adr/0001`、`docs/adr/0009`、`docs/design/*`、`docs/verification-evidence-ledger.md` 属于此列。
 - **STALE**：已知过时，禁止作为实现依据。当前仓库没有 STALE 文档；新增过时文档必须标 STALE 并指向重写票。
 - **SUPERSEDED**：ADR 决策历史；`docs/adr/0002~0008` 已被 v3 取代，仅用于理解旧版取舍。
-- **HISTORICAL**：阶段复盘与实验证据，不描述现行实现。v2 的演进复盘、实验证据与旧验证台账已清退，可由 tag `archive/interview-materials-v2` 恢复；v3 复盘位于 `docs/evolution/08-v3-refactor.md`，v3 的阶段规格与票已清退，可由合并提交 `404c56e` 恢复。
+
+历史材料不保留：v2 的演进复盘、实验证据与旧验证台账可由 tag `archive/interview-materials-v2` 恢复；v3 的阶段规格、票与复盘可由合并提交 `75c3628` 恢复。
 
 规则：只信 CURRENT；不要在 STALE 文档上继续追加新事实；文档检查命令 `node scripts/verify.mjs --docs`。
 
@@ -27,7 +28,7 @@
 - 设计边界：`docs/design/`（CURRENT）
 - 重要架构决策：`docs/adr/`（0001、0009 为 CURRENT；0002~0008 为 SUPERSEDED）
 - 验收证据：[docs/verification-evidence-ledger.md](docs/verification-evidence-ledger.md)（CURRENT）
-- 历史资料（不作为现状）：`docs/evolution/08-v3-refactor.md`（HISTORICAL）；v2 演进/实验材料已清退，见 tag `archive/interview-materials-v2`
+- 历史材料：当前仓库不保留；v2 见 tag `archive/interview-materials-v2`，v3 见合并提交 `75c3628`
 
 ## 开发与交付原则
 
