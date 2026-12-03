@@ -5,15 +5,13 @@
 - **CURRENT**：已按当前实现核对，可作为实现依据；只写边界、契约、不变量与稳定入口。
 - **STALE**：已知过时，禁止作为实现依据；只允许改状态与指向重写票，不得追加新事实。
 - **SUPERSEDED**：ADR 决策历史；保留原文与推翻原因，不删除。
-- **HISTORICAL**：阶段复盘与实验证据；不参与导航，不描述现行实现。
 
 CURRENT 文档不加状态 marker。非 CURRENT 文档的 marker 放在 H1 之后、前 20 行内：
 
 - STALE：`> 文档状态：STALE（已过时，禁止作为实现依据）｜ 重写跟踪：<新票> ｜ 最后适用基线：<commit>`
-- HISTORICAL：`> 文档状态：HISTORICAL（历史记录，不描述现行实现）｜ 基线：<commit>`
 - ADR：frontmatter `status: accepted|superseded`；`superseded` 需 `superseded-by`，`accepted` 可用 `v3: amended|current`。
 
-`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT，`docs/evolution/*` 必须标 HISTORICAL。`docs/verification-evidence-ledger.md` 是带日期的证据快照，允许保留当次实测数字。
+`docs/design/*` 与 `docs/verification-evidence-ledger.md` 为 CURRENT；历史材料不保留，可由 git 历史恢复。`docs/verification-evidence-ledger.md` 是带日期的证据快照，允许保留当次实测数字。
 
 ## 写什么 / 不写什么
 
@@ -30,7 +28,7 @@ CURRENT 不应写：
 - 可调默认值（超时、并发、队列、缓存、字节上限、探测间隔）；指向 `application.yml`、`AppProperties`、常量或测试
 - LOC、文件数、首屏体积、P50/P95、基准快照；只放在生成报告、证据台账或 git 历史/tag，不写进其他 CURRENT 文档
 - 迁移编号、精确类清单/行号
-- bug 修复流水账、事故复盘；移到 ADR 或 `docs/evolution/` 复盘
+- bug 修复流水账、事故复盘；如仍影响当前实现，只把决策写入 ADR
 - 未实现的“以后可能/计划中”
 
 ## 文档检查
